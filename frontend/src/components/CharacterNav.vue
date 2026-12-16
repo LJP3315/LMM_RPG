@@ -3,7 +3,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import AppLogo from '@/components/AppLogo.vue';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { PLACEHOLDER_AVATAR } from '@/config/constants';
-import { applyAvatarFallback } from '@/utils/avatar';
+import { applyAvatarFallback, resolveChatAvatar } from '@/utils/avatar';
 import { relativeTime, truncate } from '@/utils/message';
 
 const props = defineProps({
@@ -58,7 +58,8 @@ function onSelect(characterId) {
         >
           <span class="nav-item__avatar">
             <img
-              :src="character.avatar || PLACEHOLDER_AVATAR"
+              :src="resolveChatAvatar(character)"
+              :data-fallback-src="character.avatar || PLACEHOLDER_AVATAR"
               alt=""
               draggable="false"
               @error="applyAvatarFallback"
@@ -188,8 +189,8 @@ function onSelect(characterId) {
 .nav-item__avatar {
   position: relative;
   flex: none;
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.08);
   border: 1.5px solid rgba(255, 255, 255, 0.2);
@@ -387,8 +388,8 @@ function onSelect(characterId) {
   }
 
   .nav-item__avatar {
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
   }
 
   .nav-item__dot {

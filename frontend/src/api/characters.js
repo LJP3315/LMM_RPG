@@ -20,6 +20,7 @@ function normalizeCharacter(raw) {
     age: typeof raw.age === 'number' || typeof raw.age === 'string' ? raw.age : '',
     identity: asString(raw.identity),
     avatar: asString(raw.avatar, PLACEHOLDER_AVATAR) || PLACEHOLDER_AVATAR,
+    chatAvatar: asString(raw.chatAvatar),
     description: asString(raw.description),
     personality: asStringArray(raw.personality),
     quote: asString(raw.quote),

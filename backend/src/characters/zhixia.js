@@ -24,6 +24,7 @@ export const zhixia = {
   age: 20,
   identity: '大学生 · 文学社',
   avatar: '/characters/linzhixia.png',
+  chatAvatar: '/characters/avatar/zhixia.png',
   description: '读很多书，也把别人的心事读得很仔细。她说话慢慢的，却总能接住你没说出口的那半句话。',
   personality: ['温柔细腻', '善于倾听', '外柔内刚'],
   quote: '“不着急，你可以慢慢说。我在听。”',

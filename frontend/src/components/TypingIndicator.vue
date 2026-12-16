@@ -1,6 +1,6 @@
 <script setup>
 import { PLACEHOLDER_AVATAR } from '@/config/constants';
-import { applyAvatarFallback } from '@/utils/avatar';
+import { applyAvatarFallback, resolveChatAvatar } from '@/utils/avatar';
 
 defineProps({
   character: { type: Object, required: true },
@@ -11,7 +11,8 @@ defineProps({
   <div class="typing" role="status" aria-live="polite" :aria-label="`${character.name}正在组织语言`">
     <div class="typing__avatar" aria-hidden="true">
       <img
-        :src="character.avatar || PLACEHOLDER_AVATAR"
+        :src="resolveChatAvatar(character)"
+        :data-fallback-src="character.avatar || PLACEHOLDER_AVATAR"
         alt=""
         draggable="false"
         @error="applyAvatarFallback"
@@ -41,8 +42,8 @@ defineProps({
 
 .typing__avatar {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
   margin-top: 20px;
   border-radius: 50%;
   overflow: hidden;
@@ -145,9 +146,9 @@ defineProps({
   }
 
   .typing__avatar {
-    width: 34px;
-    height: 34px;
-    margin-top: 19px;
+    width: 40px;
+    height: 40px;
+    margin-top: 20px;
   }
 }
 </style>

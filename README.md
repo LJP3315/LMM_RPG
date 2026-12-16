@@ -259,7 +259,7 @@ curl http://localhost:3001/api/characters
 
 所有角色配置集中在 `backend/src/characters/`，每个角色包含字段：
 
-`id`、`name`、`age`、`identity`、`avatar`、`description`、`personality`（性格标签数组）、`quote`、`greeting`（开场白）、`starters`（话题引导）、`systemPrompt`。
+`id`、`name`、`age`、`identity`、`avatar`（立绘）、`chatAvatar`（对话圆形头像）、`description`、`personality`（性格标签数组）、`quote`、`greeting`（开场白）、`starters`（话题引导）、`systemPrompt`。
 
 `systemPrompt` 由 `common.js` 中的**通用规则**与各角色文件中的**独立人设 Prompt** 组合而成（`composeSystemPrompt`）。
 

@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { PLACEHOLDER_AVATAR } from '@/config/constants';
-import { applyAvatarFallback } from '@/utils/avatar';
+import { applyAvatarFallback, resolveChatAvatar } from '@/utils/avatar';
 import { formatDateTime, formatTime, parseMessageContent } from '@/utils/message';
 
 const props = defineProps({
@@ -23,7 +23,8 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
   >
     <div v-if="!isUser" class="msg__avatar" aria-hidden="true">
       <img
-        :src="character.avatar || PLACEHOLDER_AVATAR"
+        :src="resolveChatAvatar(character)"
+        :data-fallback-src="character.avatar || PLACEHOLDER_AVATAR"
         alt=""
         draggable="false"
         @error="applyAvatarFallback"
@@ -62,8 +63,8 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
 
 .msg__avatar {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
   margin-top: 20px;
   border-radius: 50%;
   overflow: hidden;
@@ -224,14 +225,14 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
   }
 
   .msg__avatar {
-    width: 34px;
-    height: 34px;
-    margin-top: 19px;
+    width: 40px;
+    height: 40px;
+    margin-top: 20px;
   }
 
   .msg__main,
   .msg--user .msg__main {
-    max-width: calc(100% - 44px);
+    max-width: calc(100% - 52px);
   }
 
   .msg__bubble {
