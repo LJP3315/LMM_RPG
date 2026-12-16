@@ -28,7 +28,7 @@
 
 ## 功能特性
 
-- **角色选择页**：日系动漫视觉小说风格的选角界面，展示三位角色的立绘、姓名、年龄、性格标签与简介；支持悬停、选中动画，并显示每位角色的对话进度（继续篇章 / 开启篇章）。
+- **角色选择页**：日系视觉小说风格的选角界面，左侧为纵向角色列表（头像、姓名、性格关键词与章节序号），右侧展示当前角色的完整全身立绘与档案（章节、姓名、年龄、身份、核心性格、简介、台词），背景随角色切换为三套独立的克制的深色氛围；支持快速切换、柔和淡入过渡，并显示每位角色的对话进度（开始相遇 / 继续故事）。
 - **对话页（核心）**：宽屏下为左右分栏布局
   - 左侧角色导航：三位角色头像、最近一条消息预览与时间，可随时切换，当前角色高亮；
   - 角色面板：大尺寸立绘、姓名、身份、性格标签与台词；可通过对话标题栏的「收起角色 / 展开角色」按钮收起，把空间让给对话；「新对话」「清空记录」也位于对话标题栏右侧，不会遮挡立绘；
@@ -236,12 +236,16 @@ curl http://localhost:3001/api/characters
         ├── utils/
         │   ├── id.js            # 本地 ID 生成
         │   ├── avatar.js        # 头像加载失败兜底
+        │   ├── characterSelect.js # 选角页展示辅助（章节号、关键词、回响计数）
         │   ├── message.js       # 消息解析（动作描写）、时间格式化
         │   └── storage.js       # localStorage 读写与数据清洗
         ├── styles/main.css      # 全局样式与设计变量
         ├── components/
         │   ├── AppLogo.vue / AppIcon.vue / AmbientBackdrop.vue
-        │   ├── CharacterCard.vue    # 选角卡片
+        │   ├── StoryBackdrop.vue    # 选角页分层氛围背景（随角色淡入切换）
+        │   ├── CharacterSidebar.vue # 选角页左侧纵向角色列表
+        │   ├── CharacterShowcase.vue # 选角页右侧全身立绘与角色档案
+        │   ├── CharacterCard.vue    # 旧版选角卡片（保留未用）
         │   ├── CharacterNav.vue     # 左侧角色导航
         │   ├── CharacterStage.vue   # 角色立绘与档案舞台
         │   ├── MessageBubble.vue    # 对话气泡
@@ -574,7 +578,7 @@ npm run build
 
 - 通用规则：`backend/src/characters/common.js`
 - 单个角色：`backend/src/characters/zhixia.js`、`baiye.js`、`natsume.js`
-- 修改后重启后端（开发模式下 `--watch` 会自动重启）即可生效；前端角色卡片与对话页展示的姓名、年龄、标签、简介、台词、开场白与话题引导都来自这些配置。
+- 修改后重启后端（开发模式下 `--watch` 会自动重启）即可生效；前端角色选择页与对话页展示的姓名、年龄、标签、简介、台词、开场白与话题引导都来自这些配置。
 
 ### 替换角色立绘
 
@@ -591,7 +595,7 @@ npm run build
 
 ### 主题色
 
-每位角色的界面主题色定义在 `frontend/src/config/characterThemes.js`，通过 CSS 变量应用到选角卡片、角色舞台、气泡与背景光晕。
+每位角色的界面主题色定义在 `frontend/src/config/characterThemes.js`，通过 CSS 变量应用到选角页文字、按钮、选中标记、角色舞台、气泡与背景光晕；选角页的三套深色氛围（`CHARACTER_ATMOSPHERES`）同样在此维护，仅作用于首页，不影响对话页。
 
 ---
 

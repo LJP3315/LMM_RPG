@@ -71,9 +71,54 @@ export const CHARACTER_THEMES = Object.freeze({
   }),
 });
 
+/**
+ * 首页（视觉小说式选角页）的氛围配置：
+ * 仅描述大面积底色与柔光，保持统一的深色基调，避免盖过角色立绘。
+ * 聊天页仍使用上面的 CHARACTER_THEMES，互不影响。
+ */
+export const DEFAULT_ATMOSPHERE = Object.freeze({
+  bg: ['#151226', '#201a3a', '#0a0915'],
+  light: ['rgba(160, 140, 240, 0.22)', 'rgba(110, 150, 220, 0.12)'],
+});
+
+export const CHARACTER_ATMOSPHERES = Object.freeze({
+  // 林知夏：奶油白、浅棕与暖粉，背景只留一层微弱的暖光
+  zhixia: Object.freeze({
+    bg: ['#211619', '#332327', '#130d11'],
+    light: ['rgba(255, 214, 178, 0.3)', 'rgba(226, 150, 148, 0.14)'],
+  }),
+  // 白夜：银白、冰蓝与深紫，冷调月光与克制的蓝紫渐变
+  baiye: Object.freeze({
+    bg: ['#10132a', '#1b2147', '#090a17'],
+    light: ['rgba(198, 224, 255, 0.26)', 'rgba(122, 112, 224, 0.15)'],
+  }),
+  // 夏目：橙黄、天蓝与奶油，暖调日光加一层淡蓝空气感
+  natsume: Object.freeze({
+    bg: ['#1f1713', '#2f2620', '#11141e'],
+    light: ['rgba(255, 192, 116, 0.28)', 'rgba(128, 180, 232, 0.15)'],
+  }),
+});
+
 /** 未知角色回退到默认（紫罗兰）主题 */
 export function getCharacterTheme(characterId) {
   return CHARACTER_THEMES[characterId] || DEFAULT_THEME;
+}
+
+/** 未知角色回退到默认首页氛围 */
+export function getCharacterAtmosphere(characterId) {
+  return CHARACTER_ATMOSPHERES[characterId] || DEFAULT_ATMOSPHERE;
+}
+
+/** 把首页氛围对象转换成可绑定到元素 style 的 CSS 变量表 */
+export function atmosphereToCssVars(atmosphere = DEFAULT_ATMOSPHERE) {
+  const a = atmosphere || DEFAULT_ATMOSPHERE;
+  return {
+    '--atmo-bg-1': a.bg[0],
+    '--atmo-bg-2': a.bg[1],
+    '--atmo-bg-3': a.bg[2],
+    '--atmo-light-1': a.light[0],
+    '--atmo-light-2': a.light[1],
+  };
 }
 
 /** 把主题对象转换成可绑定到元素 style 的 CSS 变量表 */

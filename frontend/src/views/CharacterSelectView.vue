@@ -1,39 +1,87 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import AppLogo from '@/components/AppLogo.vue';
-import CharacterCard from '@/components/CharacterCard.vue';
-import { DEFAULT_THEME, themeToCssVars } from '@/config/characterThemes';
+import CharacterShowcase from '@/components/CharacterShowcase.vue';
+import CharacterSidebar from '@/components/CharacterSidebar.vue';
+import StoryBackdrop from '@/components/StoryBackdrop.vue';
+import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { useCharacterStore } from '@/stores/characters';
 import { useChatStore } from '@/stores/chat';
+import { chapterOf } from '@/utils/characterSelect';
 
 const router = useRouter();
 const characterStore = useCharacterStore();
 const chatStore = useChatStore();
 
-const pageVars = themeToCssVars(DEFAULT_THEME);
+const selectedId = ref('');
 const selectingId = ref('');
 
-/** 进入对话前留给“选中”动画的时长（毫秒） */
+/** 进入对话前留给“开始相遇”反馈的时长（毫秒） */
 const ENTER_DELAY_MS = 420;
 let enterTimer = null;
 
 const characters = computed(() => characterStore.list);
-const showSkeleton = computed(() => characterStore.loading && characters.value.length === 0);
+const showSkeleton = computed(
+  () =>
+    characters.value.length === 0 &&
+    !characterStore.error &&
+    (characterStore.loading || !characterStore.loaded),
+);
 const showError = computed(
-  () => !characterStore.loading && Boolean(characterStore.error) && characters.value.length === 0,
+  () => characters.value.length === 0 && !characterStore.loading && Boolean(characterStore.error),
 );
 
-function chapterOf(index) {
-  return String(index + 1).padStart(2, '0');
+const selected = computed(() => {
+  const list = characters.value;
+  if (!list.length) return null;
+  return list.find((item) => item.id === selectedId.value) || list[0];
+});
+const selectedIndex = computed(() => {
+  const current = selected.value;
+  if (!current) return -1;
+  return characters.value.findIndex((item) => item.id === current.id);
+});
+const selectedChapter = computed(() => chapterOf(Math.max(selectedIndex.value, 0)));
+const selectedConversation = computed(() => {
+  const current = selected.value;
+  if (!current) return null;
+  return chatStore.conversations[current.id] || null;
+});
+const isEntering = computed(
+  () => Boolean(selectingId.value) && selectingId.value === selected.value?.id,
+);
+const pageVars = computed(() => themeToCssVars(getCharacterTheme(selected.value?.id)));
+
+watch(
+  characters,
+  (list) => {
+    if (!Array.isArray(list) || list.length === 0) {
+      selectedId.value = '';
+      return;
+    }
+    if (!list.some((item) => item.id === selectedId.value)) {
+      selectedId.value = list[0].id;
+    }
+  },
+  { immediate: true },
+);
+
+function preloadArt(list) {
+  if (typeof window === 'undefined' || typeof window.Image !== 'function') return;
+  list.forEach((character) => {
+    if (!character || !character.avatar) return;
+    const image = new window.Image();
+    image.decoding = 'async';
+    image.src = character.avatar;
+  });
 }
 
 async function loadRoster(force = false) {
   const list = await characterStore.load({ force });
   if (characterStore.loaded && Array.isArray(list) && list.length > 0) {
     chatStore.hydrate(list);
+    preloadArt(list);
   }
 }
 
@@ -45,13 +93,31 @@ function prefersReducedMotion() {
   );
 }
 
-function onSelect(characterId) {
+function cancelEnter() {
+  if (enterTimer !== null) {
+    window.clearTimeout(enterTimer);
+    enterTimer = null;
+  }
+  selectingId.value = '';
+}
+
+function selectCharacter(characterId) {
+  if (!characterId || characterId === selected.value?.id) return;
+  if (!characters.value.some((item) => item.id === characterId)) return;
+  // 若上一次“进入对话”仍在等待跳转，切换角色会取消它，避免被旧角色带走
+  if (selectingId.value) cancelEnter();
+  selectedId.value = characterId;
+}
+
+function onEnter(characterId) {
   if (selectingId.value) return;
-  selectingId.value = characterId;
+  const target = characterId || selected.value?.id;
+  if (!target) return;
+  selectingId.value = target;
   const delay = prefersReducedMotion() ? 0 : ENTER_DELAY_MS;
   enterTimer = window.setTimeout(() => {
     enterTimer = null;
-    router.push({ name: 'chat', params: { characterId } });
+    router.push({ name: 'chat', params: { characterId: target } });
   }, delay);
 }
 
@@ -69,76 +135,78 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="select-page" :style="pageVars">
-    <AmbientBackdrop :theme="DEFAULT_THEME" />
+    <StoryBackdrop :characters="characters" :active-id="selected?.id || ''" />
 
-    <div class="select-page__inner">
-      <header class="select-header">
-        <AppLogo />
-        <div class="select-header__meta">
-          <span class="select-header__vol">Vol. 01 · 三段相遇</span>
+    <div class="select-shell">
+      <CharacterSidebar
+        v-if="characters.length"
+        :characters="characters"
+        :active-id="selected?.id || ''"
+        @select="selectCharacter"
+      />
+
+      <aside v-else class="sidebar-skeleton" aria-hidden="true">
+        <div class="sidebar-skeleton__brand">
+          <span class="sk-line sk-line--brand"></span>
+          <span class="sk-line sk-line--vol"></span>
         </div>
-      </header>
-
-      <main class="select-main">
-        <section class="select-hero">
-          <p class="select-hero__eyebrow">
-            <span class="select-hero__line" aria-hidden="true"></span>
-            <span>序章 · 夜色渐深</span>
-            <span class="select-hero__line" aria-hidden="true"></span>
-          </p>
-          <h1 class="select-hero__title">
-            Echoes <span class="select-hero__dot" aria-hidden="true">·</span>
-            <span class="select-hero__cn">心语回响</span>
-          </h1>
-          <p class="select-hero__lead">当话语落下，总有人在同一片夜色里回应你。</p>
-          <p class="select-hero__sub">选一位同行者，推开属于你们的故事。</p>
-        </section>
-
-        <section class="roster" aria-label="选择同行者" :aria-busy="characterStore.loading ? 'true' : 'false'">
-          <div v-if="showSkeleton" class="roster__grid" role="status" aria-live="polite">
-            <span class="sr-only">正在加载角色档案…</span>
-            <div v-for="index in 3" :key="index" class="skeleton-card" aria-hidden="true">
-              <span class="skeleton-card__chapter"></span>
-              <span class="skeleton-card__title"></span>
-              <span class="skeleton-card__tag"></span>
-              <span class="skeleton-card__line"></span>
-              <span class="skeleton-card__line skeleton-card__line--short"></span>
-              <span class="skeleton-card__pill"></span>
-            </div>
-          </div>
-
-          <div v-else-if="showError" class="roster-error" role="alert">
-            <span class="roster-error__icon" aria-hidden="true">
-              <AppIcon name="alert" :size="22" />
+        <div v-if="showSkeleton" class="sidebar-skeleton__nav">
+          <span class="sk-line sk-line--heading"></span>
+          <div v-for="n in 3" :key="n" class="sidebar-skeleton__tab">
+            <span class="sk-dot"></span>
+            <span class="sidebar-skeleton__rows">
+              <span class="sk-line sk-line--name"></span>
+              <span class="sk-line sk-line--trait"></span>
             </span>
-            <h2 class="roster-error__title">没能翻开角色档案</h2>
-            <p class="roster-error__text">{{ characterStore.error }}</p>
-            <button type="button" class="roster-error__retry" @click="loadRoster(true)">
-              <AppIcon name="retry" :size="15" />
-              <span>重新加载</span>
-            </button>
           </div>
+        </div>
+      </aside>
 
-          <ul v-else class="roster__grid">
-            <li v-for="(character, index) in characters" :key="character.id" class="roster__item">
-              <CharacterCard
-                :character="character"
-                :chapter="chapterOf(index)"
-                :selecting="selectingId === character.id"
-                :dimmed="Boolean(selectingId) && selectingId !== character.id"
-                :conversation="chatStore.conversations[character.id] || null"
-                @select="onSelect"
-              />
-            </li>
-          </ul>
-        </section>
+      <main class="select-showcase" :aria-busy="showSkeleton ? 'true' : 'false'">
+        <CharacterShowcase
+          v-if="selected"
+          :character="selected"
+          :chapter="selectedChapter"
+          :selecting="isEntering"
+          :conversation="selectedConversation"
+          @enter="onEnter"
+        />
+
+        <div v-else-if="showSkeleton" class="showcase-skeleton" role="status" aria-live="polite">
+          <span class="sr-only">正在加载角色档案…</span>
+          <div class="showcase-skeleton__text" aria-hidden="true">
+            <span class="sk-line sk-line--chapter"></span>
+            <span class="sk-line sk-line--title"></span>
+            <span class="sk-line sk-line--meta"></span>
+            <span class="sk-line sk-line--desc"></span>
+            <span class="sk-line sk-line--desc"></span>
+            <span class="sk-line sk-line--desc sk-line--short"></span>
+            <span class="sk-line sk-line--btn"></span>
+          </div>
+          <div class="showcase-skeleton__figure" aria-hidden="true"></div>
+        </div>
+
+        <div v-else-if="showError" class="state-panel" role="alert">
+          <span class="state-panel__icon" aria-hidden="true">
+            <AppIcon name="alert" :size="22" />
+          </span>
+          <h1 class="state-panel__title">没能翻开角色档案</h1>
+          <p class="state-panel__text">{{ characterStore.error }}</p>
+          <button type="button" class="state-panel__retry" @click="loadRoster(true)">
+            <AppIcon name="retry" :size="15" />
+            <span>重新加载</span>
+          </button>
+        </div>
+
+        <div v-else class="state-panel">
+          <h1 class="state-panel__title">尚未有同行者登场</h1>
+          <p class="state-panel__text">稍后再试，或许有人正在赶来的路上。</p>
+          <button type="button" class="state-panel__retry" @click="loadRoster(true)">
+            <AppIcon name="retry" :size="15" />
+            <span>重新加载</span>
+          </button>
+        </div>
       </main>
-
-      <footer class="select-footer">
-        <span>Echoes · 心语回响</span>
-        <i aria-hidden="true"></i>
-        <span>对话记录仅保存在当前浏览器</span>
-      </footer>
     </div>
   </div>
 </template>
@@ -148,401 +216,467 @@ onBeforeUnmount(() => {
   position: relative;
   min-height: 100vh;
   min-height: 100dvh;
-  overflow: hidden;
+  overflow-x: hidden;
+  isolation: isolate;
   color: var(--ink);
 }
 
-.select-page__inner {
+.select-shell {
   position: relative;
   z-index: 1;
+  display: grid;
+  grid-template-columns: clamp(248px, 20.5vw, 296px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+}
+
+.select-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- 侧栏骨架屏 ---------- */
+.sidebar-skeleton {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
-  width: 100%;
-  max-width: 1480px;
-  min-height: 100vh;
-  min-height: 100dvh;
-  margin: 0 auto;
-  padding: clamp(16px, 2.4vw, 28px) clamp(18px, 4vw, 56px) clamp(14px, 2vh, 22px);
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(22px, 3vh, 34px) 0 clamp(18px, 2.4vh, 26px);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background: linear-gradient(
+    180deg,
+    rgba(9, 8, 17, 0.36) 0%,
+    rgba(9, 8, 17, 0.14) 42%,
+    rgba(9, 8, 17, 0.44) 100%
+  );
 }
 
-/* ---------- 顶栏 ---------- */
-.select-header {
+.sidebar-skeleton__brand {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex: none;
-}
-
-.select-header__meta {
-  display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 14px;
+  padding: 0 clamp(20px, 2.4vw, 30px);
 }
 
-.select-header__vol {
-  font-size: 11px;
-  letter-spacing: 0.2em;
-  color: var(--ink-faint);
-  white-space: nowrap;
-}
-
-/* ---------- 主体 ---------- */
-.select-main {
+.sidebar-skeleton__nav {
   flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: clamp(20px, 3.4vh, 38px);
-  padding: clamp(18px, 3.6vh, 40px) 0 clamp(16px, 2.4vh, 28px);
+  gap: 10px;
+  margin: 18px 0;
+  padding: 0 clamp(20px, 2.4vw, 30px);
 }
 
-.select-hero {
-  text-align: center;
+.sidebar-skeleton__tab {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.select-hero__eyebrow {
-  display: inline-flex;
   align-items: center;
   gap: 14px;
-  font-size: 11.5px;
-  letter-spacing: 0.3em;
-  text-indent: 0.3em;
-  color: rgba(236, 226, 250, 0.6);
+  padding: 14px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
 }
 
-.select-hero__line {
-  width: 30px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(226, 208, 255, 0.42));
-}
-
-.select-hero__line:last-child {
-  transform: scaleX(-1);
-}
-
-.select-hero__title {
-  margin-top: 14px;
-  font-family: var(--font-serif);
-  font-size: clamp(38px, 4.7vw, 64px);
-  font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: 0.03em;
-  background: linear-gradient(102deg, #fff8ee 4%, #e3d2ff 46%, #b3d9ff 96%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 6px 24px rgba(150, 124, 255, 0.18));
-  white-space: nowrap;
-}
-
-.select-hero__dot {
-  display: inline-block;
-  margin: 0 0.08em;
-  color: #f2c8a4;
-  -webkit-text-fill-color: #f2c8a4;
-  transform: translateY(-0.04em);
-}
-
-.select-hero__cn {
-  letter-spacing: 0.08em;
-}
-
-.select-hero__lead {
-  margin-top: 16px;
-  font-size: clamp(15px, 1.35vw, 18px);
-  letter-spacing: 0.1em;
-  color: rgba(250, 244, 255, 0.9);
-}
-
-.select-hero__sub {
-  margin-top: 8px;
-  max-width: 560px;
-  font-size: 12.5px;
-  line-height: 1.8;
-  letter-spacing: 0.04em;
-  color: var(--ink-faint);
-}
-
-/* ---------- 角色卡列表 ---------- */
-.roster {
-  width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
-}
-
-.roster__grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(14px, 1.8vw, 24px);
-  align-items: stretch;
-}
-
-.roster__item {
-  height: clamp(400px, 52vh, 520px);
+.sidebar-skeleton__rows {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
 }
 
-/* 骨架屏 */
-.skeleton-card {
-  position: relative;
-  height: clamp(400px, 52vh, 520px);
-  border-radius: 30px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 28px 24px;
+.sk-line,
+.sk-dot {
+  display: block;
+  background: rgba(255, 255, 255, 0.085);
+  animation: sk-pulse 1.6s ease-in-out infinite;
+}
+
+.sk-line {
+  border-radius: 6px;
+}
+
+.sk-dot {
+  flex: none;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+}
+
+.sk-line--brand {
+  width: 128px;
+  height: 28px;
+}
+
+.sk-line--vol {
+  width: 112px;
+  height: 10px;
+}
+
+.sk-line--heading {
+  width: 64px;
+  height: 11px;
+  margin-bottom: 8px;
+}
+
+.sk-line--name {
+  width: 58%;
+  height: 18px;
+}
+
+.sk-line--trait {
+  width: 82%;
+  height: 10px;
+}
+
+/* ---------- 展示区骨架屏 ---------- */
+.showcase-skeleton {
+  display: grid;
+  grid-template-columns: minmax(300px, 390px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'text figure';
+  align-items: center;
+  gap: clamp(24px, 3.6vw, 64px);
+  width: 100%;
+  max-width: 1400px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 auto;
+  padding: clamp(20px, 3.2vh, 36px) clamp(24px, 4vw, 64px) clamp(18px, 2.6vh, 30px)
+    clamp(28px, 4.4vw, 72px);
+}
+
+.showcase-skeleton__text {
+  grid-area: text;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  min-width: 0;
 }
 
-.skeleton-card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 32%, rgba(255, 255, 255, 0.09) 48%, transparent 64%);
-  transform: translateX(-100%);
-  animation: skeleton-sweep 1.8s ease-in-out infinite;
-}
-
-.skeleton-card span {
-  display: block;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.09);
-}
-
-.skeleton-card__chapter {
-  width: 56px;
+.sk-line--chapter {
+  width: 92px;
   height: 14px;
-  margin-bottom: auto;
 }
 
-.skeleton-card__title {
-  width: 46%;
-  height: 34px;
-  border-radius: 12px !important;
-}
-
-.skeleton-card__tag {
+.sk-line--title {
   width: 62%;
-  height: 20px;
-  border-radius: 999px !important;
+  height: clamp(44px, 4.6vw, 62px);
+  margin-top: 4px;
+  border-radius: 10px;
 }
 
-.skeleton-card__line {
-  width: 92%;
+.sk-line--meta {
+  width: 58%;
+  height: 14px;
+  margin-bottom: 8px;
+}
+
+.sk-line--desc {
+  width: 96%;
   height: 12px;
 }
 
-.skeleton-card__line--short {
-  width: 68%;
+.sk-line--short {
+  width: 66%;
 }
 
-.skeleton-card__pill {
-  width: 120px;
-  height: 36px;
-  margin-top: 14px;
-  border-radius: 999px !important;
+.sk-line--btn {
+  width: 164px;
+  height: 52px;
+  margin-top: 18px;
+  border-radius: 999px;
 }
 
-@keyframes skeleton-sweep {
-  to {
-    transform: translateX(100%);
+.showcase-skeleton__figure {
+  grid-area: figure;
+  align-self: stretch;
+  justify-self: center;
+  width: 100%;
+  max-width: 560px;
+  min-height: 0;
+  background: radial-gradient(42% 56% at 50% 54%, rgba(186, 172, 238, 0.11), transparent 72%);
+  animation: sk-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes sk-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.95;
   }
 }
 
-/* 加载失败 */
-.roster-error {
-  max-width: 480px;
-  margin: 0 auto;
-  padding: 34px 28px 30px;
-  text-align: center;
-  border-radius: 28px;
-  background: rgba(22, 18, 42, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: var(--shadow-panel);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+/* ---------- 加载失败 / 空状态 ---------- */
+.state-panel {
+  align-self: center;
+  justify-self: center;
   display: flex;
   flex-direction: column;
   align-items: center;
+  max-width: 420px;
+  padding: 32px 24px;
+  text-align: center;
 }
 
-.roster-error__icon {
+.state-panel__icon {
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
-  color: #ffcfc2;
-  background: rgba(255, 150, 130, 0.14);
-  border: 1px solid rgba(255, 170, 150, 0.3);
+  color: #ffd2c6;
+  border: 1px solid rgba(255, 170, 150, 0.32);
+  background: rgba(255, 150, 130, 0.1);
 }
 
-.roster-error__title {
+.state-panel__title {
   margin-top: 16px;
   font-family: var(--font-serif);
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
+  color: var(--ink);
 }
 
-.roster-error__text {
-  margin-top: 8px;
+.state-panel__text {
+  margin-top: 10px;
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.8;
   color: var(--ink-soft);
 }
 
-.roster-error__retry {
-  margin-top: 20px;
+.state-panel__retry {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   height: 42px;
+  margin-top: 22px;
   padding: 0 22px;
-  border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  background: linear-gradient(135deg, #d9c9ff, #a48ff0);
-  color: #1c1533;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
   font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   cursor: pointer;
-  box-shadow: 0 12px 28px -12px rgba(140, 120, 230, 0.7);
   transition:
     transform 0.2s var(--ease-out),
     filter 0.2s ease;
 }
 
-.roster-error__retry:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.05);
+.state-panel__retry:hover {
+  filter: brightness(1.06);
 }
 
-.roster-error__retry:active {
+.state-panel__retry:active {
   transform: scale(0.97);
 }
 
-/* ---------- 页脚 ---------- */
-.select-footer {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  font-size: 11px;
-  letter-spacing: 0.16em;
-  color: rgba(226, 218, 242, 0.42);
-  white-space: nowrap;
+.state-panel__retry:focus-visible {
+  outline: 2px solid rgba(var(--accent-strong), 0.95);
+  outline-offset: 3px;
 }
 
-.select-footer i {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-/* ---------- 响应式 ---------- */
-@media (max-height: 820px) and (min-width: 901px) {
-  .select-main {
-    gap: 18px;
-    padding: 12px 0 14px;
+/* ---------- 平板 ---------- */
+@media (max-width: 1100px) {
+  .select-shell {
+    grid-template-columns: 216px minmax(0, 1fr);
   }
 
-  .select-hero__title {
-    margin-top: 10px;
-    font-size: clamp(34px, 4vw, 50px);
+  .showcase-skeleton {
+    grid-template-columns: minmax(230px, 286px) minmax(0, 1fr);
+    gap: clamp(18px, 2.8vw, 36px);
+    padding: clamp(18px, 2.8vh, 30px) clamp(18px, 2.6vw, 36px) clamp(16px, 2.4vh, 26px)
+      clamp(22px, 3vw, 40px);
   }
 
-  .select-hero__lead {
-    margin-top: 10px;
-  }
-
-  .select-hero__sub {
-    margin-top: 4px;
-  }
-}
-
-@media (max-width: 1080px) {
-  .roster {
-    max-width: 980px;
-  }
-
-  .select-hero__sub {
-    max-width: 500px;
-  }
-}
-
-@media (max-width: 900px) {
-  .select-header__vol {
-    display: none;
-  }
-
-  .select-main {
-    justify-content: flex-start;
-    gap: 22px;
-    padding-top: 26px;
-  }
-
-  .select-hero__title {
-    font-size: clamp(32px, 8.6vw, 50px);
-  }
-
-  .select-hero__sub {
-    font-size: 12px;
-    padding: 0 6px;
-  }
-
-  .roster {
-    max-width: 520px;
-  }
-
-  .roster__grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
-  }
-
-  .roster__item {
-    height: clamp(380px, 62vh, 440px);
-  }
-
-  .skeleton-card {
-    height: clamp(380px, 62vh, 440px);
-  }
-
-  .select-footer {
-    margin-top: 22px;
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-}
-
-@media (max-width: 520px) {
-  .select-page__inner {
+  .sidebar-skeleton__brand,
+  .sidebar-skeleton__nav {
     padding-left: 16px;
     padding-right: 16px;
   }
 
-  .select-hero__eyebrow {
-    font-size: 10.5px;
-    letter-spacing: 0.26em;
-    gap: 10px;
+  .sidebar-skeleton__tab {
+    gap: 11px;
+    padding: 12px 0;
   }
 
-  .select-hero__line {
-    width: 20px;
+  .sk-dot {
+    width: 46px;
+    height: 46px;
+  }
+}
+
+@media (max-width: 900px) and (min-width: 761px) {
+  .select-shell {
+    grid-template-columns: 196px minmax(0, 1fr);
   }
 
-  .select-hero__lead {
-    font-size: 14px;
-    letter-spacing: 0.06em;
+  .showcase-skeleton {
+    grid-template-columns: minmax(190px, 228px) minmax(0, 1fr);
+    gap: 16px;
+    padding: 18px 16px 18px 20px;
+  }
+
+  .sidebar-skeleton__brand,
+  .sidebar-skeleton__nav {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .sk-dot {
+    width: 42px;
+    height: 42px;
+  }
+
+  .sk-line--brand {
+    width: 104px;
+    height: 24px;
+  }
+
+  .sk-line--title {
+    height: 34px;
+  }
+
+  .sk-line--btn {
+    width: 132px;
+    height: 46px;
+  }
+}
+
+/* ---------- 移动端：顶部横向列表 + 下方展示 ---------- */
+@media (max-width: 760px) {
+  .select-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  .select-showcase {
+    grid-template-rows: auto;
+    align-content: start;
+  }
+
+  .sidebar-skeleton {
+    padding: 14px 0 0;
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(180deg, rgba(9, 8, 17, 0.52) 0%, rgba(9, 8, 17, 0.08) 100%);
+  }
+
+  .sidebar-skeleton__brand {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+  }
+
+  .sk-line--brand {
+    width: 112px;
+    height: 24px;
+  }
+
+  .sk-line--vol {
+    width: 96px;
+  }
+
+  .sidebar-skeleton__nav {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    margin: 14px 0 0;
+    padding: 0;
+  }
+
+  .sk-line--heading {
+    display: none;
+  }
+
+  .sidebar-skeleton__tab {
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 6px 14px;
+    border-top: 0;
+  }
+
+  .sidebar-skeleton__tab + .sidebar-skeleton__tab {
+    border-left: 1px solid rgba(255, 255, 255, 0.055);
+  }
+
+  .sk-dot {
+    width: 42px;
+    height: 42px;
+  }
+
+  .sidebar-skeleton__rows {
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .sk-line--name {
+    width: 60%;
+    height: 14px;
+  }
+
+  .sk-line--trait {
+    width: 82%;
+    height: 9px;
+  }
+
+  .showcase-skeleton {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      'figure'
+      'text';
+    align-items: start;
+    gap: 0;
+    max-width: 560px;
+    height: auto;
+    padding: 4px 20px 30px;
+  }
+
+  .showcase-skeleton__figure {
+    align-self: auto;
+    height: clamp(300px, 46vh, 460px);
+  }
+
+  .sk-line--title {
+    width: 48%;
+    height: clamp(36px, 10vw, 48px);
+  }
+
+  .sk-line--meta {
+    width: 52%;
+  }
+
+  .sk-line--desc {
+    width: 100%;
+  }
+
+  .sk-line--short {
+    width: 72%;
+  }
+
+  .sk-line--btn {
+    width: 100%;
+    height: 52px;
+    margin-top: 12px;
   }
 }
 </style>
