@@ -255,4 +255,187 @@ describe('streamChatMessage', () => {
     expect(error.code).toBe('STREAM_UNSUPPORTED');
     expect(error.retryable).toBe(false);
   });
+
+  it('drains the response body to EOF after done without cancelling the reader', async () => {
+    const response = sseResponse([
+      'event: delta\ndata: {"text":"好"}\n\n',
+      'event: done\ndata: {"reply":"好"}\n\n',
+      'event: delta\ndata: {"text":"不应再渲染"}\n\n',
+    ]);
+    fetchMock.mockResolvedValue(response);
+    const deltas = [];
+
+    const reply = await streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      onDelta: (text) => deltas.push(text),
+    });
+
+    expect(reply).toBe('好');
+    expect(deltas).toEqual(['好']);
+    // 3 个数据分片 + 1 次 EOF 读取
+    expect(response.reader.read).toHaveBeenCalledTimes(4);
+    expect(response.reader.cancel).not.toHaveBeenCalled();
+    expect(response.reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reassembles Chinese UTF-8 characters split across byte chunks', async () => {
+    const bytes = encoder.encode(
+      'event: delta\ndata: {"text":"你好，世界"}\n\nevent: done\ndata: {"reply":"你好，世界"}\n\n',
+    );
+    const firstCharIndex = encoder.encode('event: delta\ndata: {"text":"').length;
+    const chunks = [
+      bytes.slice(0, firstCharIndex + 1),
+      bytes.slice(firstCharIndex + 1, firstCharIndex + 2),
+      bytes.slice(firstCharIndex + 2),
+    ];
+    let index = 0;
+    const reader = {
+      read: vi.fn(async () => {
+        if (index >= chunks.length) return { done: true, value: undefined };
+        return { done: false, value: chunks[index++] };
+      }),
+      cancel: vi.fn(async () => {}),
+      releaseLock: vi.fn(),
+    };
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream; charset=utf-8' },
+      body: { getReader: () => reader },
+    });
+    const deltas = [];
+
+    const reply = await streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      onDelta: (text) => deltas.push(text),
+    });
+
+    expect(deltas).toEqual(['你好，世界']);
+    expect(reply).toBe('你好，世界');
+    expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels once and releases the reader lock when aborted mid-stream', async () => {
+    let firstDelta;
+    const firstDeltaSeen = new Promise((resolve) => {
+      firstDelta = resolve;
+    });
+    let pendingReject = null;
+    let reader;
+    fetchMock.mockImplementation((url, options) => {
+      let index = 0;
+      const rejectPending = () => {
+        if (!pendingReject) return;
+        const reject = pendingReject;
+        pendingReject = null;
+        const error = new Error('The operation was aborted.');
+        error.name = 'AbortError';
+        reject(error);
+      };
+      options.signal.addEventListener('abort', rejectPending, { once: true });
+      reader = {
+        read: vi.fn(() => {
+          if (index === 0) {
+            index += 1;
+            return Promise.resolve({
+              done: false,
+              value: encoder.encode('event: delta\ndata: {"text":"第一段"}\n\n'),
+            });
+          }
+          return new Promise((_, reject) => {
+            pendingReject = reject;
+            if (options.signal.aborted) rejectPending();
+          });
+        }),
+        cancel: vi.fn(async () => {}),
+        releaseLock: vi.fn(),
+      };
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: { getReader: () => reader },
+      });
+    });
+    const controller = new AbortController();
+    const deltas = [];
+    const promise = streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      signal: controller.signal,
+      onDelta: (text) => {
+        deltas.push(text);
+        firstDelta();
+      },
+    });
+
+    await firstDeltaSeen;
+    controller.abort();
+    const error = await promise.catch((e) => e);
+
+    expect(error.name).toBe('AbortError');
+    expect(deltas).toEqual(['第一段']);
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws CLIENT_TIMEOUT when the SSE body stalls past the idle timeout', async () => {
+    vi.useFakeTimers();
+    let reader;
+    fetchMock.mockImplementation((url, options) => {
+      let index = 0;
+      let pendingReject = null;
+      const rejectPending = () => {
+        if (!pendingReject) return;
+        const reject = pendingReject;
+        pendingReject = null;
+        const error = new Error('The operation was aborted.');
+        error.name = 'AbortError';
+        reject(error);
+      };
+      options.signal.addEventListener('abort', rejectPending, { once: true });
+      reader = {
+        read: vi.fn(() => {
+          if (index === 0) {
+            index += 1;
+            return Promise.resolve({
+              done: false,
+              value: encoder.encode('event: delta\ndata: {"text":"开头"}\n\n'),
+            });
+          }
+          return new Promise((_, reject) => {
+            pendingReject = reject;
+            if (options.signal.aborted) rejectPending();
+          });
+        }),
+        cancel: vi.fn(async () => {}),
+        releaseLock: vi.fn(),
+      };
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: { getReader: () => reader },
+      });
+    });
+    const deltas = [];
+    const promise = streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      onDelta: (text) => deltas.push(text),
+    });
+    const assertion = expect(promise).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'CLIENT_TIMEOUT',
+      retryable: true,
+    });
+
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 10);
+    await assertion;
+    expect(deltas).toEqual(['开头']);
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
 });

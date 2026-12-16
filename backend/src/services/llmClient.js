@@ -187,6 +187,7 @@ export function createLlmClient(config, { OpenAIImpl = OpenAI } = {}) {
       let timedOut = false;
       let finishReason = null;
       let received = '';
+      let completed = false;
 
       const armIdleTimer = () => {
         clearTimeout(idleTimer);
@@ -212,6 +213,7 @@ export function createLlmClient(config, { OpenAIImpl = OpenAI } = {}) {
           received += delta;
           yield delta;
         }
+        completed = true;
 
         if (signal?.aborted) return;
         if (timedOut) throw new ModelCallError('timeout');
@@ -227,6 +229,14 @@ export function createLlmClient(config, { OpenAIImpl = OpenAI } = {}) {
         throw classifyModelError(error);
       } finally {
         clearTimeout(idleTimer);
+        // 消费者提前停止迭代（如客户端断开）时主动中止上游 HTTP 流，避免继续消耗模型资源
+        if (!completed) {
+          try {
+            stream?.controller?.abort?.();
+          } catch {
+            // 上游流已经结束时忽略中止异常
+          }
+        }
       }
     },
   };

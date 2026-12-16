@@ -48,6 +48,36 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+function stubAnimationFrame() {
+  let nextId = 1;
+  const callbacks = new Map();
+  vi.stubGlobal(
+    'requestAnimationFrame',
+    vi.fn((callback) => {
+      const id = nextId;
+      nextId += 1;
+      callbacks.set(id, callback);
+      return id;
+    }),
+  );
+  vi.stubGlobal(
+    'cancelAnimationFrame',
+    vi.fn((id) => {
+      callbacks.delete(id);
+    }),
+  );
+  return {
+    flush() {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      pending.forEach((callback) => callback(0));
+    },
+    pendingCount() {
+      return callbacks.size;
+    },
+  };
+}
+
 let memory;
 
 function setupStore() {
@@ -71,6 +101,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   if (originalDescriptor) {
     Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
   } else {
@@ -672,13 +703,22 @@ describe('drafts', () => {
 });
 
 describe('streaming and stop', () => {
-  it('accumulates streamed deltas into streamingText and replaces them with the final reply', async () => {
+  it('buffers every delta and flushes once per animation frame without losing content', async () => {
     const store = setupStore();
+    const raf = stubAnimationFrame();
     streamChatMessage.mockImplementationOnce(async ({ onDelta }) => {
       onDelta('嗯……');
       onDelta('我觉得');
+      // 增量先进入非响应式缓冲，同一帧内多次增量只安排一次刷新
+      expect(store.slotOf('zhixia').streamingText).toBe('');
+      expect(raf.pendingCount()).toBe(1);
+      expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+      raf.flush();
       expect(store.slotOf('zhixia').streamingText).toBe('嗯……我觉得');
+      expect(raf.pendingCount()).toBe(0);
+
       onDelta('还好。');
+      expect(raf.pendingCount()).toBe(1);
       return '嗯……我觉得还好。';
     });
 
@@ -690,10 +730,31 @@ describe('streaming and stop', () => {
     expect(slot.messages[2]).toMatchObject({ role: 'assistant', content: '嗯……我觉得还好。' });
     expect(slot.messages[2].stopped).toBeUndefined();
     expect(slot.failed).toBe(null);
+    expect(raf.pendingCount()).toBe(0);
+  });
+
+  it('flushes the buffer immediately on done and cancels any pending frame', async () => {
+    const store = setupStore();
+    const raf = stubAnimationFrame();
+    streamChatMessage.mockImplementationOnce(async ({ onDelta }) => {
+      onDelta('最后');
+      onDelta('一段');
+      expect(raf.pendingCount()).toBe(1);
+      return '最后一段';
+    });
+
+    await store.send('zhixia', '说点什么');
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.streamingText).toBe('');
+    expect(slot.messages[2]).toMatchObject({ role: 'assistant', content: '最后一段' });
+    expect(raf.pendingCount()).toBe(0);
+    expect(cancelAnimationFrame).toHaveBeenCalled();
   });
 
   it('stop() aborts the request and keeps the partial reply as a stopped message', async () => {
     const store = setupStore();
+    const raf = stubAnimationFrame();
     const pending = deferred();
     let captured;
     streamChatMessage.mockImplementationOnce(({ signal, onDelta }) => {
@@ -704,9 +765,14 @@ describe('streaming and stop', () => {
 
     const sendPromise = store.send('zhixia', '继续');
     expect(store.slotOf('zhixia').pending).toBe(true);
-    expect(store.slotOf('zhixia').streamingText).toBe('说到一半');
+    // 帧尚未执行，增量仍在缓冲区中
+    expect(store.slotOf('zhixia').streamingText).toBe('');
+    expect(raf.pendingCount()).toBe(1);
 
     expect(store.stop('zhixia')).toBe(true);
+    // 停止时同步刷新缓冲区，避免未落地的增量丢失
+    expect(store.slotOf('zhixia').streamingText).toBe('说到一半');
+    expect(raf.pendingCount()).toBe(0);
     expect(captured.signal.aborted).toBe(true);
     pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
     await sendPromise;
@@ -729,6 +795,94 @@ describe('streaming and stop', () => {
 
     const reloaded = reloadStore();
     expect(reloaded.slotOf('zhixia').messages[2].stopped).toBe(true);
+  });
+
+  it('stop() keeps buffered partial content that has not been flushed to the UI yet', async () => {
+    const store = setupStore();
+    const raf = stubAnimationFrame();
+    const pending = deferred();
+    streamChatMessage.mockImplementationOnce(({ onDelta }) => {
+      onDelta('第一句。');
+      onDelta('第二句');
+      return pending.promise;
+    });
+
+    const sendPromise = store.send('zhixia', '继续说');
+    expect(store.slotOf('zhixia').streamingText).toBe('');
+
+    store.stop('zhixia');
+    pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await sendPromise;
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.messages[2]).toMatchObject({
+      role: 'assistant',
+      content: '第一句。第二句',
+      stopped: true,
+    });
+    expect(slot.streamingText).toBe('');
+    expect(raf.pendingCount()).toBe(0);
+  });
+
+  it('flushStreaming() flushes buffered deltas immediately and cancels pending frames', async () => {
+    const store = setupStore();
+    const raf = stubAnimationFrame();
+    const pending = deferred();
+    streamChatMessage.mockImplementationOnce(({ onDelta }) => {
+      onDelta('切换角色');
+      onDelta('前的缓冲');
+      return pending.promise;
+    });
+
+    const sendPromise = store.send('zhixia', '你好');
+    expect(store.slotOf('zhixia').streamingText).toBe('');
+    expect(raf.pendingCount()).toBe(1);
+
+    store.flushStreaming();
+
+    expect(store.slotOf('zhixia').streamingText).toBe('切换角色前的缓冲');
+    expect(raf.pendingCount()).toBe(0);
+
+    store.stop('zhixia');
+    pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await sendPromise;
+  });
+
+  it('ignores callbacks and completion from a stale request after a newer request starts', async () => {
+    const store = setupStore();
+    const raf = stubAnimationFrame();
+    const first = deferred();
+    const second = deferred();
+    let firstOnDelta;
+    streamChatMessage
+      .mockImplementationOnce(({ onDelta }) => {
+        firstOnDelta = onDelta;
+        return first.promise;
+      })
+      .mockImplementationOnce(() => second.promise);
+
+    const firstSend = store.send('zhixia', '第一问');
+    const secondRequest = store._request('zhixia', '第二问', []);
+
+    firstOnDelta('旧请求增量');
+    expect(store.slotOf('zhixia').streamingText).toBe('');
+    first.resolve('旧请求回复');
+    await firstSend;
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.pending).toBe(true);
+    expect(slot.messages.some((message) => message.content === '旧请求回复')).toBe(false);
+    expect(slot.streamingText).toBe('');
+    expect(raf.pendingCount()).toBe(0);
+
+    second.resolve('新请求回复');
+    await secondRequest;
+
+    expect(slot.pending).toBe(false);
+    expect(slot.messages[slot.messages.length - 1]).toMatchObject({
+      role: 'assistant',
+      content: '新请求回复',
+    });
   });
 
   it('stop() before any token restores a retryable failure instead of an empty bubble', async () => {
@@ -764,6 +918,7 @@ describe('streaming and stop', () => {
 
   it('clears streaming text and records a failure when the stream errors midway', async () => {
     const store = setupStore();
+    const raf = stubAnimationFrame();
     streamChatMessage.mockImplementationOnce(async ({ onDelta }) => {
       onDelta('说到');
       throw new ApiError('回应在传输中断开了，请再试一次。', {
@@ -783,6 +938,7 @@ describe('streaming and stop', () => {
       error: '回应在传输中断开了，请再试一次。',
       retryable: true,
     });
+    expect(raf.pendingCount()).toBe(0);
   });
 });
 

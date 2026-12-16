@@ -3,9 +3,38 @@ import {
   formatDateTime,
   formatTime,
   parseMessageContent,
+  parseStreamingContent,
   relativeTime,
   truncate,
 } from '@/utils/message';
+
+describe('parseStreamingContent', () => {
+  it('returns an empty list for empty or non-string content', () => {
+    expect(parseStreamingContent('')).toEqual([]);
+    expect(parseStreamingContent(null)).toEqual([]);
+    expect(parseStreamingContent(undefined)).toEqual([]);
+  });
+
+  it('splits plain text lines without parsing bracketed actions', () => {
+    expect(parseStreamingContent('（轻轻笑了笑）你来啦。\n(尚未闭合')).toEqual([
+      { type: 'text', text: '（轻轻笑了笑）你来啦。' },
+      { type: 'break' },
+      { type: 'text', text: '(尚未闭合' },
+    ]);
+  });
+
+  it('matches the line-break structure of the full parser', () => {
+    const content = '第一行\n\n（动作）第二行\r\n第三行';
+    expect(parseStreamingContent(content).map((segment) => segment.type)).toEqual([
+      'text',
+      'break',
+      'break',
+      'text',
+      'break',
+      'text',
+    ]);
+  });
+});
 
 describe('parseMessageContent', () => {
   it('returns an empty list for empty or non-string content', () => {

@@ -43,7 +43,7 @@ function toggleStage() {
     // 本地存储不可用时仅保留本次会话内的状态
   }
   nextTick(() => {
-    if (stickToBottom.value) scrollToBottom(false);
+    if (stickToBottom.value) scheduleScroll({ smooth: false });
   });
 }
 
@@ -126,48 +126,105 @@ function prefersReducedMotion() {
   );
 }
 
-function scrollToBottom(smooth = true) {
+// 所有滚动请求都经过同一个 rAF 调度器：同一帧内最多执行一次滚动
+let scrollFrameId = null;
+let scrollFrameCancel = null;
+let queuedScroll = null;
+let unmounted = false;
+// 平滑滚动期间忽略中间位置的 scroll 事件，避免误判为用户向上滚动
+let programmaticScroll = false;
+let lastScrollTop = 0;
+
+function cancelScheduledScroll() {
+  if (scrollFrameId === null) {
+    queuedScroll = null;
+    return;
+  }
+  const cancel = scrollFrameCancel;
+  scrollFrameId = null;
+  scrollFrameCancel = null;
+  queuedScroll = null;
+  try {
+    cancel?.();
+  } catch {
+    // 取消已执行或已失效的帧时忽略异常
+  }
+}
+
+function performScroll(smooth) {
+  if (unmounted) return;
   const el = scrollEl.value;
   if (!el) return;
-  const behavior = smooth && !prefersReducedMotion() ? 'smooth' : 'auto';
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  // 已经在底部时无需平滑动画，直接定位并结束程序化滚动状态
+  const behavior = smooth && distance > 2 && !prefersReducedMotion() ? 'smooth' : 'auto';
+  if (behavior === 'smooth') {
+    lastScrollTop = el.scrollTop;
+    programmaticScroll = true;
+  } else {
+    programmaticScroll = false;
+  }
   el.scrollTo({ top: el.scrollHeight, behavior });
-  if (!smooth) {
+  if (behavior === 'auto') {
     stickToBottom.value = true;
     showScrollButton.value = false;
+    lastScrollTop = el.scrollTop;
   }
+}
+
+function scheduleScroll({ smooth = false } = {}) {
+  if (unmounted) return;
+  if (queuedScroll) {
+    // 同帧内既有平滑滚动又有流式 / 收尾的非平滑滚动时，以非平滑为准
+    queuedScroll.smooth = queuedScroll.smooth && smooth;
+  } else {
+    queuedScroll = { smooth };
+  }
+  if (scrollFrameId !== null) return;
+  const hasRaf =
+    typeof globalThis.requestAnimationFrame === 'function' &&
+    typeof globalThis.cancelAnimationFrame === 'function';
+  const raf = hasRaf
+    ? globalThis.requestAnimationFrame.bind(globalThis)
+    : (callback) => setTimeout(callback, 16);
+  const caf = hasRaf ? globalThis.cancelAnimationFrame.bind(globalThis) : clearTimeout;
+  const id = raf(() => {
+    scrollFrameId = null;
+    scrollFrameCancel = null;
+    const request = queuedScroll;
+    queuedScroll = null;
+    if (!request || !stickToBottom.value) return;
+    performScroll(request.smooth);
+  });
+  scrollFrameId = id;
+  scrollFrameCancel = () => caf(id);
 }
 
 function onScroll() {
   const el = scrollEl.value;
   if (!el) return;
-  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const top = el.scrollTop;
+  const distance = el.scrollHeight - top - el.clientHeight;
+  if (programmaticScroll) {
+    // 平滑滚动到底部期间 scrollTop 只会增大；若减小说明用户主动向上滚动，立即交还给用户
+    if (top < lastScrollTop - 1) {
+      programmaticScroll = false;
+    } else if (distance <= 2) {
+      programmaticScroll = false;
+    } else {
+      lastScrollTop = top;
+      return;
+    }
+  }
+  lastScrollTop = top;
   stickToBottom.value = distance < 80;
   showScrollButton.value = distance > 160;
 }
 
 function jumpToBottom() {
   stickToBottom.value = true;
-  scrollToBottom(true);
-}
-
-// 流式增量可能非常密集，用 requestAnimationFrame 合并滚动，避免每个分片都触发布局
-let cancelStreamScroll = null;
-
-function scheduleStreamScroll() {
-  if (cancelStreamScroll) return;
-  const raf =
-    typeof globalThis.requestAnimationFrame === 'function'
-      ? globalThis.requestAnimationFrame
-      : (callback) => setTimeout(callback, 16);
-  const caf =
-    typeof globalThis.cancelAnimationFrame === 'function'
-      ? globalThis.cancelAnimationFrame
-      : clearTimeout;
-  const id = raf(() => {
-    cancelStreamScroll = null;
-    if (stickToBottom.value) scrollToBottom(false);
-  });
-  cancelStreamScroll = () => caf(id);
+  showScrollButton.value = false;
+  scheduleScroll({ smooth: true });
 }
 
 /* ---------------- 数据加载 ---------------- */
@@ -181,7 +238,9 @@ async function init() {
     return;
   }
   await nextTick();
-  scrollToBottom(false);
+  stickToBottom.value = true;
+  showScrollButton.value = false;
+  scheduleScroll({ smooth: false });
 }
 
 async function retryLoad() {
@@ -193,7 +252,9 @@ async function retryLoad() {
     return;
   }
   await nextTick();
-  scrollToBottom(false);
+  stickToBottom.value = true;
+  showScrollButton.value = false;
+  scheduleScroll({ smooth: false });
 }
 
 /* ---------------- 交互 ---------------- */
@@ -256,7 +317,7 @@ async function confirmDialog() {
   closeDialog();
   stickToBottom.value = true;
   await nextTick();
-  scrollToBottom(false);
+  scheduleScroll({ smooth: false });
   composerRef.value?.focus();
 }
 
@@ -268,9 +329,15 @@ watch(
     if (!next) return;
     document.title = `${next.name} · ${SITE_TITLE}`;
     dialog.value = { open: false, type: '' };
+    // 切换角色时先刷新旧角色缓冲并取消上一角色的待执行滚动
+    chatStore.flushStreaming();
+    cancelScheduledScroll();
+    programmaticScroll = false;
     stickToBottom.value = true;
     showScrollButton.value = false;
-    nextTick(() => scrollToBottom(false));
+    nextTick(() => {
+      if (stickToBottom.value) scheduleScroll({ smooth: false });
+    });
   },
   { immediate: true },
 );
@@ -287,26 +354,38 @@ watch(
     if (len <= prevLen) return;
     const last = messages.value[len - 1];
     if (last && last.role === 'user') stickToBottom.value = true;
-    if (stickToBottom.value) nextTick(() => scrollToBottom(true));
+    if (!stickToBottom.value) return;
+    // 用户消息使用平滑滚动；模型回复 / 停止后的收尾消息直接定位到底部
+    const smooth = last?.role === 'user';
+    nextTick(() => {
+      if (stickToBottom.value) scheduleScroll({ smooth });
+    });
   },
 );
 
-watch([pending, () => Boolean(failed.value)], () => {
-  if (stickToBottom.value) nextTick(() => scrollToBottom(true));
+watch([pending, () => Boolean(failed.value)], ([isPending], [wasPending]) => {
+  if (!stickToBottom.value) return;
+  const settled = Boolean(wasPending) && !isPending;
+  // 生成结束、失败或停止后做最终定位，不使用平滑滚动以免追不上收尾布局
+  nextTick(() => {
+    if (stickToBottom.value) scheduleScroll({ smooth: !settled });
+  });
 });
 
 watch(
   () => streamingText.value.length,
   () => {
-    if (stickToBottom.value) scheduleStreamScroll();
+    if (stickToBottom.value) scheduleScroll({ smooth: false });
   },
 );
 
 onMounted(init);
 
 onUnmounted(() => {
-  cancelStreamScroll?.();
-  cancelStreamScroll = null;
+  unmounted = true;
+  cancelScheduledScroll();
+  programmaticScroll = false;
+  chatStore.flushStreaming();
 });
 </script>
 

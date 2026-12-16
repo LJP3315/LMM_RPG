@@ -92,7 +92,35 @@ export async function streamChatMessage({
   };
 
   let reader = null;
-  let finished = false;
+  let readerCanceled = false;
+  let readerReleased = false;
+  let eofReached = false;
+  let succeeded = false;
+
+  const cancelReaderOnce = async () => {
+    if (!reader || readerCanceled) return;
+    readerCanceled = true;
+    try {
+      await reader.cancel();
+    } catch {
+      // 连接已断开时取消失败可忽略
+    }
+  };
+
+  const releaseReaderLock = () => {
+    if (!reader || readerReleased) return;
+    readerReleased = true;
+    try {
+      reader.releaseLock();
+    } catch {
+      // 忽略释放锁失败
+    }
+  };
+
+  const throwIfTimedOutOrAborted = () => {
+    if (timedOut) throw timeoutError();
+    if (controller.signal.aborted) throw abortError();
+  };
 
   try {
     resetIdleTimer();
@@ -123,7 +151,9 @@ export async function streamChatMessage({
       let data = null;
       try {
         data = await response.json();
-      } catch {
+      } catch (error) {
+        throwIfTimedOutOrAborted();
+        if (error?.name === 'AbortError') throw abortError();
         data = null;
       }
       throw toApiError({ response: { status: response.status, data } });
@@ -135,7 +165,9 @@ export async function streamChatMessage({
       let payload = null;
       try {
         payload = await response.json();
-      } catch {
+      } catch (error) {
+        throwIfTimedOutOrAborted();
+        if (error?.name === 'AbortError') throw abortError();
         payload = null;
       }
       if (!payload || payload.success !== true) {
@@ -152,7 +184,7 @@ export async function streamChatMessage({
       }
       const reply = payload.reply.trim();
       emitDelta(reply);
-      finished = true;
+      succeeded = true;
       return reply;
     }
 
@@ -166,9 +198,13 @@ export async function streamChatMessage({
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     let finalReply = null;
+    let doneReceived = false;
     let streamError = null;
 
     const parser = createSseParser(({ event, data }) => {
+      // done / error 是终止事件，其后到达的事件不再处理
+      if (doneReceived || streamError) return;
+
       let payload;
       try {
         payload = JSON.parse(data);
@@ -181,6 +217,7 @@ export async function streamChatMessage({
         if (typeof payload.text === 'string') emitDelta(payload.text);
       } else if (event === 'done') {
         finalReply = typeof payload.reply === 'string' ? payload.reply.trim() : '';
+        doneReceived = true;
       } else if (event === 'error') {
         const info = payload.error && typeof payload.error === 'object' ? payload.error : {};
         streamError = new ApiError(
@@ -198,26 +235,41 @@ export async function streamChatMessage({
 
     try {
       while (true) {
-        resetIdleTimer();
+        if (!doneReceived) throwIfTimedOutOrAborted();
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          eofReached = true;
+          break;
+        }
         resetIdleTimer();
+
+        // 收到 done 后继续读取到 EOF，避免遗留未消费的响应体
+        if (doneReceived) continue;
+
         parser.push(decoder.decode(value, { stream: true }));
-        if (streamError || finalReply !== null) break;
+        if (streamError) break;
       }
-      parser.push(decoder.decode());
-      parser.end();
+
+      if (!doneReceived) {
+        parser.push(decoder.decode());
+        parser.end();
+      }
     } catch (error) {
-      if (timedOut) throw timeoutError();
-      if (controller.signal.aborted || error?.name === 'AbortError') throw abortError();
-      throw new ApiError('回应在传输中断开了，请再试一次。', {
-        code: 'STREAM_INTERRUPTED',
-        retryable: true,
-      });
+      // done 已经到达说明完整回复已收到，排空阶段的中断不丢弃已完成的回复
+      if (!doneReceived) {
+        if (timedOut) throw timeoutError();
+        if (controller.signal.aborted || error?.name === 'AbortError') throw abortError();
+        throw new ApiError('回应在传输中断开了，请再试一次。', {
+          code: 'STREAM_INTERRUPTED',
+          retryable: true,
+        });
+      }
     }
 
-    if (timedOut) throw timeoutError();
-    if (controller.signal.aborted) throw abortError();
+    if (!doneReceived) {
+      if (timedOut) throw timeoutError();
+      if (controller.signal.aborted) throw abortError();
+    }
     if (streamError) throw streamError;
     if (typeof finalReply !== 'string' || !finalReply) {
       throw new ApiError('回应在传输中断开了，请再试一次。', {
@@ -225,7 +277,7 @@ export async function streamChatMessage({
         retryable: true,
       });
     }
-    finished = true;
+    succeeded = true;
     return finalReply;
 
   } finally {
@@ -234,18 +286,9 @@ export async function streamChatMessage({
       signal.removeEventListener('abort', onExternalAbort);
     }
     if (reader) {
-      if (!finished) {
-        try {
-          await reader.cancel();
-        } catch {
-          // 连接已断开时取消失败可忽略
-        }
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // 忽略释放锁失败
-      }
+      // 只有正常读到 EOF 且拿到有效 done 回复时才不取消；其余情况（出错、中止、协议不完整）只取消一次
+      if (!succeeded || !eofReached) await cancelReaderOnce();
+      releaseReaderLock();
     }
   }
 }

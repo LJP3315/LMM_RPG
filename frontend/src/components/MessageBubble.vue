@@ -2,7 +2,12 @@
 import { computed } from 'vue';
 import { PLACEHOLDER_AVATAR } from '@/config/constants';
 import { applyAvatarFallback, resolveChatAvatar } from '@/utils/avatar';
-import { formatDateTime, formatTime, parseMessageContent } from '@/utils/message';
+import {
+  formatDateTime,
+  formatTime,
+  parseMessageContent,
+  parseStreamingContent,
+} from '@/utils/message';
 
 const props = defineProps({
   message: { type: Object, required: true },
@@ -11,7 +16,12 @@ const props = defineProps({
 });
 
 const isUser = computed(() => props.message.role === 'user');
-const segments = computed(() => parseMessageContent(props.message.content));
+// 流式过程中只做轻量的换行拆分，完成后再执行完整的动作描写解析
+const segments = computed(() =>
+  props.streaming
+    ? parseStreamingContent(props.message.content)
+    : parseMessageContent(props.message.content),
+);
 const timeLabel = computed(() => formatTime(props.message.createdAt));
 const dateTime = computed(() => formatDateTime(props.message.createdAt));
 </script>

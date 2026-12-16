@@ -598,3 +598,75 @@ test('llmClient.streamReply 在外部中止信号触发时安静结束，不抛�
   assert.equal(hanging.controller.signal.aborted, true);
   assert.equal(calls.length, 1);
 });
+
+test('llmClient.streamReply 在消费者提前结束迭代时中止上游流并清理定时器', async () => {
+  const controller = new AbortController();
+  let closed = false;
+  const stream = {
+    controller,
+    [Symbol.asyncIterator]() {
+      let sent = false;
+      return {
+        async next() {
+          if (!sent) {
+            sent = true;
+            return { done: false, value: deltaChunk('第一段') };
+          }
+          return { done: true, value: undefined };
+        },
+        async return() {
+          closed = true;
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+  const fake = makeFakeOpenAI(() => stream);
+  const client = createLlmClient(makeConfig({ apiKey: 'test-key', modelTimeoutMs: 5000 }), {
+    OpenAIImpl: fake.FakeOpenAI,
+  });
+
+  const iterator = client.streamReply([{ role: 'user', content: 'hi' }]);
+  const first = await iterator.next();
+  assert.deepEqual(first, { done: false, value: '第一段' });
+
+  await iterator.return();
+
+  assert.equal(closed, true);
+  assert.equal(controller.signal.aborted, true);
+});
+
+test('模型空闲超时后以 SSE error 事件返回 MODEL_TIMEOUT，且不影响已发送的 delta', async () => {
+  const logs = [];
+  const logger = {
+    info() {},
+    warn() {},
+    error(...args) {
+      logs.push(JSON.stringify(args));
+    },
+  };
+  const hanging = createHangingStream(deltaChunk('开头'));
+  const fake = makeFakeOpenAI(() => hanging);
+  const client = createLlmClient(makeConfig({ apiKey: 'test-key', modelTimeoutMs: 20 }), {
+    OpenAIImpl: fake.FakeOpenAI,
+  });
+  const app = makeApp(client, { modelTimeoutMs: 20 }, logger);
+
+  const res = await streamRequest(app, { characterId: 'zhixia', message: '你好' });
+  assert.equal(res.status, 200);
+
+  const events = parseSse(res.text);
+  assert.deepEqual(
+    events.map((item) => item.event),
+    ['delta', 'error'],
+  );
+  assert.deepEqual(events[0].data, { text: '开头' });
+  assert.equal(events[1].data.success, false);
+  assert.equal(events[1].data.error.code, 'MODEL_TIMEOUT');
+  assert.equal(events[1].data.error.retryable, true);
+  assert.equal(hanging.controller.signal.aborted, true);
+
+  const logText = logs.join('\n');
+  assert.ok(logText.includes('[chat] model call failed'));
+  assert.ok(logText.includes('"kind":"timeout"'));
+});

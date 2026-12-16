@@ -1,6 +1,21 @@
 const ACTION_PATTERN = /(（[^（）]*）|\([^()]*\))/g;
 
 /**
+ * 流式阶段的轻量解析：只按换行拆分纯文本，不执行动作描写正则。
+ * 生成完成后由 parseMessageContent 再做完整的动作描写解析。
+ */
+export function parseStreamingContent(content) {
+  if (typeof content !== 'string' || content.length === 0) return [];
+  const segments = [];
+  const lines = content.split(/\r?\n/);
+  lines.forEach((line, index) => {
+    if (index > 0) segments.push({ type: 'break' });
+    if (line) segments.push({ type: 'text', text: line });
+  });
+  return segments;
+}
+
+/**
  * 把消息内容拆成可渲染片段：
  * - action：括号里的动作 / 神态描写，如（轻轻笑了笑）
  * - text：普通对白
