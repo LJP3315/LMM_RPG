@@ -11,7 +11,7 @@ export const DEFAULT_THEME = Object.freeze({
   accentInk: '#1a1430',
   bg: ['#17132e', '#241b45', '#0c0a1a'],
   glows: ['rgba(124,98,230,.55)', 'rgba(224,124,168,.32)', 'rgba(110,170,240,.25)'],
-  cardBg: 'linear-gradient(168deg, #6c5bc0 0%, #3c2f70 48%, #1a1533 100%)',
+  cardBg: 'linear-gradient(166deg, #d8cdf0 0%, #8f7cc9 42%, #1f1838 100%)',
   stageBg:
     'linear-gradient(118deg, rgba(50,40,92,.94) 0%, rgba(30,24,58,.86) 52%, rgba(124,98,230,.2) 100%)',
   bubbleBg: 'linear-gradient(135deg, #c9baff, #9d8af0)',
@@ -29,7 +29,7 @@ export const CHARACTER_THEMES = Object.freeze({
     accentInk: '#3a1d16',
     bg: ['#2a1726', '#3d2130', '#150d19'],
     glows: ['rgba(244,164,124,.5)', 'rgba(228,118,140,.34)', 'rgba(255,214,170,.2)'],
-    cardBg: 'linear-gradient(168deg, #e9a57f 0%, #b46a62 46%, #3a2238 100%)',
+    cardBg: 'linear-gradient(166deg, #f3dfc6 0%, #d3a486 42%, #3a2630 100%)',
     stageBg:
       'linear-gradient(118deg, rgba(78,42,54,.94) 0%, rgba(48,27,42,.86) 52%, rgba(247,180,138,.22) 100%)',
     bubbleBg: 'linear-gradient(135deg, #fbd0ae, #e99f80)',
@@ -45,7 +45,7 @@ export const CHARACTER_THEMES = Object.freeze({
     accentInk: '#0e1d35',
     bg: ['#0e1628', '#172746', '#080d19'],
     glows: ['rgba(104,156,230,.48)', 'rgba(92,110,224,.3)', 'rgba(196,228,255,.16)'],
-    cardBg: 'linear-gradient(168deg, #8db3e0 0%, #4369a2 46%, #14213d 100%)',
+    cardBg: 'linear-gradient(166deg, #dce9f6 0%, #93b4d6 40%, #1e2d4a 100%)',
     stageBg:
       'linear-gradient(118deg, rgba(25,40,70,.94) 0%, rgba(15,25,48,.86) 52%, rgba(122,172,232,.2) 100%)',
     bubbleBg: 'linear-gradient(135deg, #c6e0fa, #86b3e6)',
@@ -61,7 +61,7 @@ export const CHARACTER_THEMES = Object.freeze({
     accentInk: '#3a1d0b',
     bg: ['#271610', '#3d2418', '#150d12'],
     glows: ['rgba(255,165,80,.46)', 'rgba(240,120,80,.3)', 'rgba(255,220,150,.18)'],
-    cardBg: 'linear-gradient(168deg, #ffbb69 0%, #e17c46 46%, #4a2638 100%)',
+    cardBg: 'linear-gradient(160deg, #ffe0a0 0%, #f6ae6a 34%, #8bb6e0 68%, #243650 100%)',
     stageBg:
       'linear-gradient(118deg, rgba(78,44,28,.94) 0%, rgba(46,27,26,.86) 52%, rgba(255,184,104,.22) 100%)',
     bubbleBg: 'linear-gradient(135deg, #ffd08a, #f59d58)',

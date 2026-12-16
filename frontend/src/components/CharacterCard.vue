@@ -24,6 +24,8 @@ const realMessages = computed(() =>
 
 const started = computed(() => realMessages.value.length > 0);
 
+const coreTags = computed(() => (props.character.personality || []).slice(0, 2));
+
 const timeLabel = computed(() => {
   if (!started.value) return '';
   const lastActiveTime = props.conversation?.lastActiveTime;
@@ -45,7 +47,7 @@ function onActivate() {
 <template>
   <article
     class="char-card"
-    :class="{ 'is-selecting': selecting, 'is-dimmed': dimmed }"
+    :class="[`char-card--${character.id}`, { 'is-selecting': selecting, 'is-dimmed': dimmed }]"
     :style="themeVars"
     role="button"
     tabindex="0"
@@ -81,7 +83,7 @@ function onActivate() {
         <span class="char-card__age">{{ character.age }} 岁</span>
       </div>
       <ul class="char-card__tags" aria-label="性格标签">
-        <li v-for="tag in character.personality" :key="tag">{{ tag }}</li>
+        <li v-for="tag in coreTags" :key="tag">{{ tag }}</li>
       </ul>
       <p class="char-card__desc">{{ character.description }}</p>
       <div class="char-card__foot">
@@ -97,74 +99,71 @@ function onActivate() {
 
 <style scoped>
 .char-card {
+  --card-glow: rgba(255, 255, 255, 0.18);
+  --card-glow-alt: rgba(255, 255, 255, 0.04);
   position: relative;
   height: 100%;
   border-radius: 30px;
   overflow: hidden;
   cursor: pointer;
   background: var(--card-bg);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 26px 60px -24px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    0 22px 48px -26px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
   isolation: isolate;
   user-select: none;
   outline: none;
   transition:
-    transform 0.45s var(--ease-out),
-    box-shadow 0.45s var(--ease-out),
+    transform 0.4s var(--ease-out),
+    box-shadow 0.4s var(--ease-out),
     opacity 0.35s ease,
     border-color 0.35s ease,
     filter 0.35s ease;
 }
 
-.char-card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
-  background: linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.24) 48%, transparent 60%);
-  transform: translateX(-125%);
-  transition: transform 0.95s var(--ease-out);
-  mix-blend-mode: soft-light;
+/* 三位角色各自的背景氛围：只调整光感，保持统一的结构与层次 */
+.char-card--zhixia {
+  --card-glow: rgba(255, 238, 214, 0.34);
+  --card-glow-alt: rgba(247, 192, 154, 0.18);
 }
 
-.char-card:hover::after,
-.char-card:focus-visible::after,
-.char-card.is-selecting::after {
-  transform: translateX(125%);
+.char-card--baiye {
+  --card-glow: rgba(226, 242, 255, 0.3);
+  --card-glow-alt: rgba(170, 207, 243, 0.16);
 }
 
+.char-card--natsume {
+  --card-glow: rgba(255, 232, 178, 0.34);
+  --card-glow-alt: rgba(148, 196, 242, 0.2);
+}
+
+/* 悬停：只做轻微位移与边框变化，突出角色而非弹起卡片 */
 .char-card:hover {
-  transform: translateY(-10px);
-  border-color: rgba(255, 255, 255, 0.36);
+  transform: translateY(-2px);
+  border-color: rgba(var(--accent-rgb), 0.42);
   box-shadow:
-    0 38px 72px -24px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(var(--accent-rgb), 0.5),
-    0 20px 54px -18px rgba(var(--accent-rgb), 0.5);
+    0 26px 52px -28px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 10px 26px -20px rgba(var(--accent-rgb), 0.32);
 }
 
+/* 键盘焦点：保留清晰的焦点环，与悬停态区分 */
 .char-card:focus-visible {
+  transform: translateY(-2px);
+  border-color: rgba(var(--accent-rgb), 0.5);
   box-shadow:
     0 0 0 3px rgba(var(--accent-rgb), 0.85),
-    0 26px 60px -24px rgba(0, 0, 0, 0.65);
+    0 22px 48px -26px rgba(0, 0, 0, 0.62);
 }
 
+/* 选中态：保留原有的进入动画 */
 .char-card.is-selecting {
   transform: translateY(-14px) scale(1.03);
   border-color: rgba(255, 255, 255, 0.7);
   box-shadow:
     0 0 0 2px rgba(var(--accent-rgb), 0.95),
     0 34px 84px -16px rgba(var(--accent-rgb), 0.6);
-}
-
-.char-card.is-selecting .char-card__portrait img {
-  transform: scale(1.07) translateY(-8px);
-}
-
-.char-card.is-selecting .char-card__halo {
-  transform: scale(1.12);
 }
 
 .char-card.is-dimmed {
@@ -179,41 +178,40 @@ function onActivate() {
   inset: 0;
   z-index: 1;
   background:
-    radial-gradient(120% 80% at 78% 16%, rgba(255, 255, 255, 0.34), transparent 55%),
-    linear-gradient(180deg, transparent 40%, rgba(10, 7, 18, 0.2) 62%, rgba(8, 6, 16, 0.86) 100%);
+    radial-gradient(95% 72% at 80% 12%, var(--card-glow), transparent 62%),
+    radial-gradient(80% 62% at 10% 78%, var(--card-glow-alt), transparent 70%),
+    linear-gradient(180deg, transparent 42%, rgba(10, 7, 18, 0.26) 62%, rgba(8, 6, 16, 0.88) 100%);
 }
 
 .char-card__halo {
   position: absolute;
   z-index: 1;
-  top: 7%;
-  right: 4%;
-  width: 62%;
+  top: 6%;
+  right: 3%;
+  width: 54%;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.1) 38%, transparent 68%);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow:
-    0 0 0 16px rgba(255, 255, 255, 0.05),
-    0 0 0 17px rgba(255, 255, 255, 0.12);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 40%, transparent 68%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 0 0 14px rgba(255, 255, 255, 0.02);
   transition: transform 0.6s var(--ease-out);
 }
 
-.char-card:hover .char-card__halo {
-  transform: scale(1.06);
+.char-card.is-selecting .char-card__halo {
+  transform: scale(1.12);
 }
 
 .char-card__chapter {
   position: absolute;
-  top: 6px;
-  left: 20px;
+  top: 10px;
+  left: 22px;
   z-index: 2;
   font-family: var(--font-serif);
-  font-size: clamp(84px, 8vw, 122px);
+  font-size: clamp(64px, 6vw, 92px);
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.04em;
-  color: rgba(255, 255, 255, 0.17);
+  color: rgba(255, 255, 255, 0.1);
   pointer-events: none;
 }
 
@@ -234,11 +232,16 @@ function onActivate() {
   object-position: bottom center;
   filter: drop-shadow(0 18px 28px rgba(10, 6, 20, 0.42));
   transform-origin: 50% 100%;
-  transition: transform 0.6s var(--ease-out);
+  transition: transform 0.55s var(--ease-out);
 }
 
-.char-card:hover .char-card__portrait img {
-  transform: scale(1.055) translateY(-6px) rotate(-0.6deg);
+.char-card:hover .char-card__portrait img,
+.char-card:focus-visible .char-card__portrait img {
+  transform: scale(1.02);
+}
+
+.char-card.is-selecting .char-card__portrait img {
+  transform: scale(1.07) translateY(-8px);
 }
 
 .char-card__shade {
@@ -248,10 +251,10 @@ function onActivate() {
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    transparent 32%,
-    rgba(12, 8, 22, 0.52) 55%,
-    rgba(10, 7, 18, 0.9) 80%,
-    rgba(8, 6, 14, 0.97) 100%
+    transparent 34%,
+    rgba(12, 8, 22, 0.46) 56%,
+    rgba(10, 7, 18, 0.88) 80%,
+    rgba(8, 6, 14, 0.96) 100%
   );
 }
 
@@ -284,7 +287,7 @@ function onActivate() {
   height: 4px;
   border-radius: 50%;
   background: var(--accent-strong);
-  box-shadow: 0 0 8px var(--accent);
+  box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.6);
   flex: none;
 }
 
@@ -319,16 +322,14 @@ function onActivate() {
 }
 
 .char-card__tags li {
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 11px;
   letter-spacing: 0.06em;
   line-height: 1.4;
-  color: #fff8f1;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  color: rgba(255, 248, 241, 0.9);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .char-card__desc {
@@ -376,14 +377,21 @@ function onActivate() {
 }
 
 .char-card:hover .char-card__cta,
+.char-card:focus-visible .char-card__cta {
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.char-card:hover .char-card__cta :deep(svg),
+.char-card:focus-visible .char-card__cta :deep(svg) {
+  transform: translateX(3px);
+}
+
 .char-card.is-selecting .char-card__cta {
   gap: 12px;
   background: rgba(255, 255, 255, 0.22);
   border-color: rgba(255, 255, 255, 0.42);
-}
-
-.char-card:hover .char-card__cta :deep(svg) {
-  transform: translateX(3px);
 }
 
 .char-card__time {
@@ -399,7 +407,7 @@ function onActivate() {
   }
 
   .char-card__chapter {
-    font-size: 84px;
+    font-size: 64px;
   }
 }
 
@@ -413,7 +421,7 @@ function onActivate() {
   }
 
   .char-card__chapter {
-    font-size: 104px;
+    font-size: 78px;
   }
 }
 

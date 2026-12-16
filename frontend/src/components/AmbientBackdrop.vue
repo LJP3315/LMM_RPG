@@ -6,7 +6,7 @@ defineProps({
 });
 
 // 确定性的星点分布：每次渲染位置一致，避免闪烁跳动
-const particles = Array.from({ length: 22 }, (_, index) => {
+const particles = Array.from({ length: 10 }, (_, index) => {
   const seed = index + 1;
   const r1 = Math.abs(Math.sin(seed * 12.9898) * 43758.5453) % 1;
   const r2 = Math.abs(Math.sin(seed * 78.233) * 12345.6789) % 1;
@@ -14,10 +14,10 @@ const particles = Array.from({ length: 22 }, (_, index) => {
   return {
     left: `${(r1 * 100).toFixed(2)}%`,
     top: `${(r2 * 100).toFixed(2)}%`,
-    size: `${(1.4 + r3 * 2.4).toFixed(2)}px`,
-    delay: `${(-r1 * 11).toFixed(2)}s`,
-    duration: `${(6 + r2 * 8).toFixed(2)}s`,
-    opacity: (0.3 + r3 * 0.5).toFixed(2),
+    size: `${(1 + r3 * 1.6).toFixed(2)}px`,
+    delay: `${(-r1 * 14).toFixed(2)}s`,
+    duration: `${(9 + r2 * 9).toFixed(2)}s`,
+    opacity: (0.18 + r3 * 0.32).toFixed(2),
   };
 });
 </script>
@@ -62,48 +62,48 @@ const particles = Array.from({ length: 22 }, (_, index) => {
 .ambient__orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(90px);
+  filter: blur(100px);
   will-change: transform;
-  opacity: 0.92;
+  opacity: 0.55;
 }
 
 .ambient__orb--1 {
-  width: 54vw;
-  height: 54vw;
-  max-width: 780px;
-  max-height: 780px;
-  top: -20%;
-  left: -12%;
+  width: 40vw;
+  height: 40vw;
+  max-width: 560px;
+  max-height: 560px;
+  top: -18%;
+  left: -10%;
   background: var(--orb-1, rgba(124, 98, 230, 0.55));
-  animation: orb-drift-1 22s ease-in-out infinite alternate;
+  animation: orb-drift-1 28s ease-in-out infinite alternate;
 }
 
 .ambient__orb--2 {
-  width: 46vw;
-  height: 46vw;
-  max-width: 660px;
-  max-height: 660px;
-  bottom: -20%;
-  right: -10%;
+  width: 34vw;
+  height: 34vw;
+  max-width: 460px;
+  max-height: 460px;
+  bottom: -18%;
+  right: -8%;
   background: var(--orb-2, rgba(224, 124, 168, 0.32));
-  animation: orb-drift-2 27s ease-in-out infinite alternate;
+  animation: orb-drift-2 34s ease-in-out infinite alternate;
 }
 
 .ambient__orb--3 {
-  width: 36vw;
-  height: 36vw;
-  max-width: 500px;
-  max-height: 500px;
-  top: 30%;
-  left: 40%;
+  width: 26vw;
+  height: 26vw;
+  max-width: 360px;
+  max-height: 360px;
+  top: 34%;
+  left: 42%;
   background: var(--orb-3, rgba(110, 170, 240, 0.25));
-  animation: orb-drift-3 31s ease-in-out infinite alternate;
+  animation: orb-drift-3 38s ease-in-out infinite alternate;
 }
 
 .ambient__mist {
   position: absolute;
   inset: 0;
-  background: radial-gradient(62% 44% at 50% 0%, rgba(255, 255, 255, 0.09), transparent 70%);
+  background: radial-gradient(56% 38% at 50% 0%, rgba(170, 150, 230, 0.06), transparent 70%);
 }
 
 .ambient__stars {
@@ -114,8 +114,8 @@ const particles = Array.from({ length: 22 }, (_, index) => {
 .ambient__star {
   position: absolute;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.35);
   opacity: 0;
   animation-name: star-twinkle;
   animation-timing-function: ease-in-out;
@@ -126,72 +126,71 @@ const particles = Array.from({ length: 22 }, (_, index) => {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(120% 95% at 50% 40%, transparent 42%, rgba(5, 4, 12, 0.55) 100%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.04), transparent 16%, transparent 82%, rgba(4, 3, 10, 0.45));
+    radial-gradient(120% 95% at 50% 40%, transparent 44%, rgba(5, 4, 12, 0.58) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 16%, transparent 82%, rgba(4, 3, 10, 0.45));
 }
 
 @keyframes orb-drift-1 {
   from {
-    transform: translate3d(-4%, -3%, 0) scale(1);
+    transform: translate3d(-3%, -2%, 0) scale(1);
   }
   to {
-    transform: translate3d(7%, 6%, 0) scale(1.12);
+    transform: translate3d(5%, 4%, 0) scale(1.06);
   }
 }
 
 @keyframes orb-drift-2 {
   from {
-    transform: translate3d(4%, 4%, 0) scale(1.06);
+    transform: translate3d(3%, 3%, 0) scale(1.03);
   }
   to {
-    transform: translate3d(-6%, -5%, 0) scale(0.96);
+    transform: translate3d(-4%, -3%, 0) scale(0.98);
   }
 }
 
 @keyframes orb-drift-3 {
   from {
-    transform: translate3d(-5%, 4%, 0) scale(0.95);
+    transform: translate3d(-4%, 3%, 0) scale(0.98);
   }
   to {
-    transform: translate3d(6%, -6%, 0) scale(1.1);
+    transform: translate3d(4%, -4%, 0) scale(1.05);
   }
 }
 
 @keyframes star-twinkle {
   0% {
     opacity: 0;
-    transform: translateY(6px) scale(0.7);
   }
-  35% {
-    opacity: var(--star-o, 0.6);
+  40% {
+    opacity: var(--star-o, 0.4);
   }
   70% {
-    opacity: calc(var(--star-o, 0.6) * 0.45);
+    opacity: calc(var(--star-o, 0.4) * 0.5);
   }
   100% {
     opacity: 0;
-    transform: translateY(-24px) scale(1.05);
   }
 }
 
 @media (max-width: 768px) {
   .ambient__orb {
-    filter: blur(64px);
+    filter: blur(72px);
+    opacity: 0.5;
   }
 
   .ambient__orb--1 {
-    width: 88vw;
-    height: 88vw;
+    width: 66vw;
+    height: 66vw;
   }
 
   .ambient__orb--2 {
-    width: 76vw;
-    height: 76vw;
+    width: 56vw;
+    height: 56vw;
   }
 
   .ambient__orb--3 {
-    width: 60vw;
-    height: 60vw;
+    width: 44vw;
+    height: 44vw;
   }
 }
 </style>

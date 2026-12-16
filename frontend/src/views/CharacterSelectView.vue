@@ -75,10 +75,6 @@ onBeforeUnmount(() => {
       <header class="select-header">
         <AppLogo />
         <div class="select-header__meta">
-          <span class="select-header__pill">
-            <AppIcon name="sparkles" :size="13" />
-            <span>AI 角色互动小说</span>
-          </span>
           <span class="select-header__vol">Vol. 01 · 三段相遇</span>
         </div>
       </header>
@@ -87,7 +83,7 @@ onBeforeUnmount(() => {
         <section class="select-hero">
           <p class="select-hero__eyebrow">
             <span class="select-hero__line" aria-hidden="true"></span>
-            <span>三段相遇 · 三种心跳</span>
+            <span>序章 · 夜色渐深</span>
             <span class="select-hero__line" aria-hidden="true"></span>
           </p>
           <h1 class="select-hero__title">
@@ -95,9 +91,7 @@ onBeforeUnmount(() => {
             <span class="select-hero__cn">心语回响</span>
           </h1>
           <p class="select-hero__lead">当话语落下，总有人在同一片夜色里回应你。</p>
-          <p class="select-hero__sub">
-            选一位同行者，推开属于你们的故事。每一次回应，都由角色真实的性格生长出来。
-          </p>
+          <p class="select-hero__sub">选一位同行者，推开属于你们的故事。</p>
         </section>
 
         <section class="roster" aria-label="选择同行者" :aria-busy="characterStore.loading ? 'true' : 'false'">
@@ -186,26 +180,6 @@ onBeforeUnmount(() => {
   gap: 14px;
 }
 
-.select-header__pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 13px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  letter-spacing: 0.14em;
-  color: rgba(255, 248, 240, 0.86);
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  white-space: nowrap;
-}
-
-.select-header__pill :deep(svg) {
-  color: #f5d9b8;
-}
-
 .select-header__vol {
   font-size: 11px;
   letter-spacing: 0.2em;
@@ -235,15 +209,15 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 14px;
   font-size: 11.5px;
-  letter-spacing: 0.34em;
-  text-indent: 0.34em;
-  color: rgba(236, 226, 250, 0.72);
+  letter-spacing: 0.3em;
+  text-indent: 0.3em;
+  color: rgba(236, 226, 250, 0.6);
 }
 
 .select-hero__line {
-  width: 34px;
+  width: 30px;
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(226, 208, 255, 0.6));
+  background: linear-gradient(90deg, transparent, rgba(226, 208, 255, 0.42));
 }
 
 .select-hero__line:last-child {
@@ -262,7 +236,7 @@ onBeforeUnmount(() => {
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 8px 34px rgba(150, 124, 255, 0.32));
+  filter: drop-shadow(0 6px 24px rgba(150, 124, 255, 0.18));
   white-space: nowrap;
 }
 
@@ -554,12 +528,6 @@ onBeforeUnmount(() => {
   .select-page__inner {
     padding-left: 16px;
     padding-right: 16px;
-  }
-
-  .select-header__pill {
-    padding: 5px 10px;
-    font-size: 10.5px;
-    letter-spacing: 0.08em;
   }
 
   .select-hero__eyebrow {
