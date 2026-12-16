@@ -15,24 +15,51 @@ describe('parseStreamingContent', () => {
     expect(parseStreamingContent(undefined)).toEqual([]);
   });
 
-  it('splits plain text lines without parsing bracketed actions', () => {
+  it('styles closed bracketed actions and keeps unclosed brackets as plain text', () => {
     expect(parseStreamingContent('（轻轻笑了笑）你来啦。\n(尚未闭合')).toEqual([
-      { type: 'text', text: '（轻轻笑了笑）你来啦。' },
+      { type: 'action', text: '（轻轻笑了笑）' },
+      { type: 'text', text: '你来啦。' },
       { type: 'break' },
       { type: 'text', text: '(尚未闭合' },
     ]);
   });
 
-  it('matches the line-break structure of the full parser', () => {
+  it('matches the full parser for line breaks and actions', () => {
     const content = '第一行\n\n（动作）第二行\r\n第三行';
+    expect(parseStreamingContent(content)).toEqual(parseMessageContent(content));
     expect(parseStreamingContent(content).map((segment) => segment.type)).toEqual([
       'text',
       'break',
       'break',
+      'action',
       'text',
       'break',
       'text',
     ]);
+  });
+
+  it('matches the full parser for multiline actions and nested brackets', () => {
+    const samples = [
+      '（轻轻\n笑了笑）你好',
+      '（a（b）c）',
+      '（a(b)c）',
+      'pre (half\nwidth) post',
+      '未闭合（动作',
+      '普通文本没有括号',
+      '（笑）😀\n🇨🇳',
+    ];
+    samples.forEach((sample) => {
+      expect(parseStreamingContent(sample)).toEqual(parseMessageContent(sample));
+    });
+  });
+
+  it('renders long streaming text quickly', () => {
+    const content = '（微笑）这是很长的流式回复，包含中文、English 与 emoji 😀。\n'.repeat(1500);
+    const start = performance.now();
+    const segments = parseStreamingContent(content);
+    const elapsed = performance.now() - start;
+    expect(segments.length).toBeGreaterThan(3000);
+    expect(elapsed).toBeLessThan(500);
   });
 });
 

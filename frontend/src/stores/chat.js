@@ -10,6 +10,7 @@ import {
 } from '@/config/constants';
 import { createId } from '@/utils/id';
 import { loadStoredConversations, saveStoredConversations } from '@/utils/storage';
+import { StreamDisplayQueue } from '@/utils/streamDisplayQueue';
 
 function createSlot() {
   return {
@@ -19,7 +20,11 @@ function createSlot() {
     pending: false,
     failed: null,
     draft: '',
-    /** 正在流式生成中的回复文本（仅内存，不持久化） */
+    /**
+     * 已经展示到界面的流式文本（仅内存，不持久化）。
+     * 网络已接收的完整原文与尚未展示的缓冲文本保存在非响应式的
+     * StreamDisplayQueue 中，避免每个 delta 都触发响应式更新。
+     */
     streamingText: '',
   };
 }
@@ -64,7 +69,7 @@ export const useChatStore = defineStore('chat', {
     storageWarning: '',
     /** characterId -> 当前流式请求的 AbortController（不参与响应式追踪） */
     controllers: markRaw(new Map()),
-    /** characterId -> 当前流式请求的缓冲与帧调度状态（不参与响应式追踪） */
+    /** characterId -> 当前流式请求的队列与调度状态（不参与响应式追踪） */
     streamStates: markRaw(new Map()),
   }),
 
@@ -81,6 +86,14 @@ export const useChatStore = defineStore('chat', {
       if (list.length === 0) return;
       const key = list.map((item) => item.id).join('|');
       if (this.hydratedKey === key) return;
+
+      // 角色列表发生变化时，先释放旧的流式队列并中止旧请求，避免污染新会话
+      for (const requestState of this.streamStates.values()) {
+        requestState?.queue?.dispose();
+        requestState?.controller?.abort();
+      }
+      this.streamStates.clear();
+      this.controllers.clear();
 
       const stored = loadStoredConversations();
       if (!stored.ok) this.storageWarning = STORAGE_WARNING;
@@ -178,51 +191,6 @@ export const useChatStore = defineStore('chat', {
       return true;
     },
 
-    /** 取消请求挂起的流式刷新帧 */
-    _cancelStreamFrame(requestState) {
-      if (!requestState || requestState.frameId === null) return;
-      const cancel = requestState.cancelFrame;
-      requestState.frameId = null;
-      requestState.cancelFrame = null;
-      try {
-        cancel?.();
-      } catch {
-        // 取消已执行或已失效的帧时忽略异常
-      }
-    },
-
-    /** 把缓冲中的增量立即写入响应式状态（done / 停止 / 异常 / 帧回调时调用） */
-    _flushStreamBuffer(characterId, requestState) {
-      if (!requestState) return;
-      this._cancelStreamFrame(requestState);
-      if (!requestState.buffer) return;
-      const chunk = requestState.buffer;
-      requestState.buffer = '';
-      if (this.streamStates.get(characterId) !== requestState) return;
-      const current = this.conversations[characterId];
-      if (!current || current !== requestState.slot || !current.pending) return;
-      current.streamingText += chunk;
-    },
-
-    /** 安排一次 requestAnimationFrame 批量刷新；同一请求一帧最多刷新一次 */
-    _scheduleStreamFlush(characterId, requestState) {
-      if (!requestState || requestState.frameId !== null) return;
-      const hasRaf =
-        typeof globalThis.requestAnimationFrame === 'function' &&
-        typeof globalThis.cancelAnimationFrame === 'function';
-      const raf = hasRaf
-        ? globalThis.requestAnimationFrame.bind(globalThis)
-        : (callback) => setTimeout(callback, 16);
-      const caf = hasRaf ? globalThis.cancelAnimationFrame.bind(globalThis) : clearTimeout;
-      const id = raf(() => {
-        requestState.frameId = null;
-        requestState.cancelFrame = null;
-        this._flushStreamBuffer(characterId, requestState);
-      });
-      requestState.frameId = id;
-      requestState.cancelFrame = () => caf(id);
-    },
-
     /** 判断回调是否仍属于当前有效的流式请求与同一个会话槽位 */
     _isActiveStream(characterId, requestState, slot) {
       return (
@@ -232,10 +200,73 @@ export const useChatStore = defineStore('chat', {
       );
     },
 
-    /** 立即刷新所有挂起的流式缓冲并取消尚未执行的帧（切换角色 / 组件卸载时调用） */
+    /**
+     * 读取当前流式请求的三段状态，便于区分：
+     * - receivedText：网络层已经接收的完整原始文本
+     * - displayedText：已经展示到界面的文本
+     * - pendingText：尚未展示的缓冲文本
+     */
+    streamSnapshot(characterId) {
+      const requestState = this.streamStates.get(characterId);
+      const queue = requestState?.queue;
+      if (!queue) return null;
+      return {
+        receivedText: queue.receivedText,
+        displayedText: queue.displayedText,
+        pendingText: queue.pendingText,
+      };
+    },
+
+    /** 立即展示所有已接收但尚未展示的流式内容，并清理对应定时器（切换角色时调用） */
     flushStreaming() {
       for (const [characterId, requestState] of this.streamStates.entries()) {
-        this._flushStreamBuffer(characterId, requestState);
+        if (!requestState?.queue) continue;
+        if (!this._isActiveStream(characterId, requestState, requestState.slot)) continue;
+        requestState.queue.flush();
+      }
+    },
+
+    /** 暂停所有流式显示调度并清理定时器（组件卸载时调用），队列内容保留以便恢复 */
+    suspendStreaming() {
+      for (const requestState of this.streamStates.values()) {
+        requestState?.queue?.pause();
+      }
+    },
+
+    /** 恢复所有流式显示调度（组件重新挂载时调用） */
+    resumeStreaming() {
+      for (const requestState of this.streamStates.values()) {
+        requestState?.queue?.resume();
+      }
+    },
+
+    /** 用户手动停止：丢弃尚未展示的队列内容，仅保留已经展示到界面的文本 */
+    _commitStopped(slot, queue, text, history) {
+      const displayed = queue.stop();
+      const partial = displayed.trim() ? displayed : '';
+      slot.streamingText = '';
+      slot.pending = false;
+      if (partial) {
+        const now = Date.now();
+        slot.messages.push({
+          id: createId('msg'),
+          role: 'assistant',
+          content: partial,
+          createdAt: now,
+          stopped: true,
+        });
+        slot.lastMessage = partial;
+        slot.lastActiveTime = now;
+        slot.failed = null;
+        this._persist();
+      } else {
+        slot.failed = {
+          message: text,
+          history,
+          error: '已停止生成，点击重试可以重新回应这条消息。',
+          retryable: true,
+          stopped: true,
+        };
       }
     },
 
@@ -247,11 +278,10 @@ export const useChatStore = defineStore('chat', {
       slot.failed = null;
       slot.streamingText = '';
 
-      // 同一角色若意外存在旧请求，先中止并清理其帧，避免两个请求竞争同一槽位
+      // 同一角色若意外存在旧请求，先中止并释放其显示队列，避免两个请求竞争同一槽位
       const previousState = this.streamStates.get(characterId);
       if (previousState) {
-        this._cancelStreamFrame(previousState);
-        previousState.buffer = '';
+        previousState.queue?.dispose();
         previousState.controller.abort();
         this.streamStates.delete(characterId);
         if (this.controllers.get(characterId) === previousState.controller) {
@@ -263,10 +293,14 @@ export const useChatStore = defineStore('chat', {
       const requestState = {
         controller,
         slot,
-        buffer: '',
-        frameId: null,
-        cancelFrame: null,
+        queue: null,
       };
+      requestState.queue = new StreamDisplayQueue({
+        onDisplay: (displayedText) => {
+          if (!this._isActiveStream(characterId, requestState, slot) || !slot.pending) return;
+          slot.streamingText = displayedText;
+        },
+      });
       this.controllers.set(characterId, controller);
       this.streamStates.set(characterId, requestState);
 
@@ -279,14 +313,20 @@ export const useChatStore = defineStore('chat', {
           onDelta: (delta) => {
             if (typeof delta !== 'string' || !delta) return;
             if (!this._isActiveStream(characterId, requestState, slot) || !slot.pending) return;
-            // 网络层收到的所有增量先完整写入非响应式缓冲区，再按帧批量刷新到界面
-            requestState.buffer += delta;
-            this._scheduleStreamFlush(characterId, requestState);
+            // 网络层收到的原始增量立即写入非响应式接收缓冲，由显示队列控制展示节奏
+            requestState.queue.append(delta);
           },
         });
         if (!this._isActiveStream(characterId, requestState, slot) || !slot.pending) return;
-        // 收到 done（请求完成）时立即刷新缓冲区，再切换到完整回复
-        this._flushStreamBuffer(characterId, requestState);
+        // 收到 done：停止接收新内容，但继续按逐字节奏展示剩余文本；
+        // 等显示队列排空（或被跳过 / 停止）后再落地正式消息，保证界面不会整段闪出
+        await requestState.queue.finish();
+        if (!this._isActiveStream(characterId, requestState, slot) || !slot.pending) return;
+        if (controller.signal.aborted) {
+          // done 之后仍在逐字展示时用户点了停止：只保留已展示内容
+          this._commitStopped(slot, requestState.queue, text, history);
+          return;
+        }
         const current = this.conversations[characterId];
         if (!current) return;
         const now = Date.now();
@@ -299,41 +339,19 @@ export const useChatStore = defineStore('chat', {
         this._persist();
       } catch (error) {
         if (!this._isActiveStream(characterId, requestState, slot) || !slot.pending) return;
-        // 停止或异常时先刷新未落地的增量，保证保留的部分内容不丢失
-        this._flushStreamBuffer(characterId, requestState);
         const current = this.conversations[characterId];
         if (!current) return;
-        const partial = (current.streamingText || '').trim();
-        current.streamingText = '';
-        current.pending = false;
 
         if (controller.signal.aborted) {
-          // 用户手动停止：已经生成的部分保留为一条“已停止”的消息；一个字都没有则恢复为可重试
-          if (partial) {
-            const now = Date.now();
-            current.messages.push({
-              id: createId('msg'),
-              role: 'assistant',
-              content: partial,
-              createdAt: now,
-              stopped: true,
-            });
-            current.lastMessage = partial;
-            current.lastActiveTime = now;
-            current.failed = null;
-            this._persist();
-          } else {
-            current.failed = {
-              message: text,
-              history,
-              error: '已停止生成，点击重试可以重新回应这条消息。',
-              retryable: true,
-              stopped: true,
-            };
-          }
+          // 用户手动停止：丢弃尚未展示的队列内容，仅保留已经展示到界面的文本
+          this._commitStopped(slot, requestState.queue, text, history);
           return;
         }
 
+        // 异常：清理队列与调度资源，丢弃未完成片段，不产生重复消息
+        requestState.queue.dispose();
+        current.streamingText = '';
+        current.pending = false;
         const apiError = toApiError(error);
         current.failed = {
           message: text,
@@ -342,8 +360,7 @@ export const useChatStore = defineStore('chat', {
           retryable: apiError.retryable !== false,
         };
       } finally {
-        this._cancelStreamFrame(requestState);
-        requestState.buffer = '';
+        requestState.queue?.dispose();
         if (this.controllers.get(characterId) === controller) {
           this.controllers.delete(characterId);
         }
@@ -357,9 +374,9 @@ export const useChatStore = defineStore('chat', {
     stop(characterId) {
       const controller = this.controllers.get(characterId);
       if (!controller || controller.signal.aborted) return false;
-      // 先同步刷新已到达但尚未落地的增量，随后由 catch 保留部分内容
       const requestState = this.streamStates.get(characterId);
-      if (requestState) this._flushStreamBuffer(characterId, requestState);
+      // 用户主动停止：仅保留已展示内容，丢弃尚未展示的队列并清理调度定时器
+      requestState?.queue?.stop();
       controller.abort();
       return true;
     },

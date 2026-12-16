@@ -379,13 +379,17 @@ watch(
   },
 );
 
-onMounted(init);
+onMounted(() => {
+  chatStore.resumeStreaming();
+  init();
+});
 
 onUnmounted(() => {
   unmounted = true;
   cancelScheduledScroll();
   programmaticScroll = false;
-  chatStore.flushStreaming();
+  // 卸载时暂停显示队列并清理定时器；未展示内容保留在队列中，重新挂载或 done 时继续处理
+  chatStore.suspendStreaming();
 });
 </script>
 

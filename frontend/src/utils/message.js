@@ -1,17 +1,59 @@
 const ACTION_PATTERN = /(（[^（）]*）|\([^()]*\))/g;
 
 /**
- * 流式阶段的轻量解析：只按换行拆分纯文本，不执行动作描写正则。
- * 生成完成后由 parseMessageContent 再做完整的动作描写解析。
+ * 流式阶段的轻量解析：单次线性扫描完成换行与动作描写拆分，
+ * 不执行完整的 parseMessageContent 正则解析，适合随每个显示 tick 重复调用。
+ * 已闭合的括号动作描写会立即套用动作样式；未闭合的括号按普通文本处理。
  */
 export function parseStreamingContent(content) {
   if (typeof content !== 'string' || content.length === 0) return [];
   const segments = [];
-  const lines = content.split(/\r?\n/);
-  lines.forEach((line, index) => {
-    if (index > 0) segments.push({ type: 'break' });
-    if (line) segments.push({ type: 'text', text: line });
-  });
+  const pushText = (raw) => {
+    if (!raw) return;
+    const lines = raw.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (index > 0) segments.push({ type: 'break' });
+      if (line) segments.push({ type: 'text', text: line });
+    });
+  };
+
+  let textStart = 0;
+  let index = 0;
+  while (index < content.length) {
+    const char = content[index];
+    if (char === '（' || char === '(') {
+      const close = char === '（' ? '）' : ')';
+      let end = index + 1;
+      // 与完整解析保持一致：同类括号内部不能再嵌套同类括号
+      while (end < content.length && content[end] !== close && content[end] !== char) {
+        end += 1;
+      }
+      if (end < content.length && content[end] === close) {
+        if (index > textStart) pushText(content.slice(textStart, index));
+        const actionText = content.slice(index, end + 1).replace(/\s*\r?\n\s*/g, ' ');
+        segments.push({ type: 'action', text: actionText });
+        index = end + 1;
+        textStart = index;
+        continue;
+      }
+    }
+    if (char === '\r' && content[index + 1] === '\n') {
+      if (index > textStart) pushText(content.slice(textStart, index));
+      segments.push({ type: 'break' });
+      index += 2;
+      textStart = index;
+      continue;
+    }
+    if (char === '\n') {
+      if (index > textStart) pushText(content.slice(textStart, index));
+      segments.push({ type: 'break' });
+      index += 1;
+      textStart = index;
+      continue;
+    }
+    index += 1;
+  }
+  if (textStart < content.length) pushText(content.slice(textStart));
   return segments;
 }
 

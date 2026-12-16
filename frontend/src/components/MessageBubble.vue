@@ -16,7 +16,8 @@ const props = defineProps({
 });
 
 const isUser = computed(() => props.message.role === 'user');
-// 流式过程中只做轻量的换行拆分，完成后再执行完整的动作描写解析
+// 流式过程中只做轻量线性扫描（换行 + 动作描写），不调用完整 parseMessageContent；
+// 生成完成后（streaming=false）自动恢复完整解析。
 const segments = computed(() =>
   props.streaming
     ? parseStreamingContent(props.message.content)

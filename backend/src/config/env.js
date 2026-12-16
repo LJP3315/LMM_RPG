@@ -49,7 +49,7 @@ export function loadConfig(env = process.env) {
     apiBaseUrl: String(env.API_BASE_URL ?? '').trim() || 'https://api.openai.com/v1',
     modelName: String(env.MODEL_NAME ?? '').trim() || 'gpt-4o-mini',
     modelTimeoutMs: toInt(env.MODEL_TIMEOUT_MS, 45000, { min: 5000, max: 120000 }),
-    modelMaxTokens: toInt(env.MODEL_MAX_TOKENS, 800, { min: 64, max: 4096 }),
+    modelMaxTokens: toInt(env.MODEL_MAX_TOKENS, 1600, { min: 64, max: 4096 }),
     modelTemperature: toFloat(env.MODEL_TEMPERATURE, 0.9, { min: 0, max: 2 }),
     corsOrigins: parseOrigins(env.CORS_ORIGINS),
     rateLimitWindowMs: toInt(env.RATE_LIMIT_WINDOW_MS, 60000, { min: 1000, max: 3600000 }),
