@@ -1,0 +1,210 @@
+<script setup>
+import { computed } from 'vue';
+import { PLACEHOLDER_AVATAR } from '@/config/constants';
+import { applyAvatarFallback } from '@/utils/avatar';
+import { formatDateTime, formatTime, parseMessageContent } from '@/utils/message';
+
+const props = defineProps({
+  message: { type: Object, required: true },
+  character: { type: Object, required: true },
+});
+
+const isUser = computed(() => props.message.role === 'user');
+const segments = computed(() => parseMessageContent(props.message.content));
+const timeLabel = computed(() => formatTime(props.message.createdAt));
+const dateTime = computed(() => formatDateTime(props.message.createdAt));
+</script>
+
+<template>
+  <article class="msg" :class="isUser ? 'msg--user' : 'msg--assistant'">
+    <div v-if="!isUser" class="msg__avatar" aria-hidden="true">
+      <img
+        :src="character.avatar || PLACEHOLDER_AVATAR"
+        alt=""
+        draggable="false"
+        @error="applyAvatarFallback"
+      />
+    </div>
+    <div class="msg__main">
+      <div class="msg__meta">
+        <span v-if="message.isGreeting && !isUser" class="msg__badge">初见</span>
+        <span class="msg__name">{{ isUser ? '你' : character.name }}</span>
+        <time class="msg__time" :datetime="dateTime">{{ timeLabel }}</time>
+      </div>
+      <div class="msg__bubble">
+        <template v-for="(segment, index) in segments" :key="index">
+          <br v-if="segment.type === 'break'" />
+          <span v-else-if="segment.type === 'action'" class="msg__action">{{ segment.text }}</span>
+          <span v-else class="msg__text">{{ segment.text }}</span>
+        </template>
+      </div>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  animation: msg-in 0.38s var(--ease-out) both;
+}
+
+.msg--user {
+  flex-direction: row-reverse;
+}
+
+.msg__avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin-top: 20px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.6);
+}
+
+.msg__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 16%;
+}
+
+.msg__main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(78%, 680px);
+}
+
+.msg--user .msg__main {
+  align-items: flex-end;
+  max-width: min(76%, 600px);
+}
+
+.msg__meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-faint);
+}
+
+.msg--user .msg__meta {
+  flex-direction: row-reverse;
+}
+
+.msg__name {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(255, 248, 242, 0.86);
+}
+
+.msg__badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.16);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+}
+
+.msg__time {
+  font-variant-numeric: tabular-nums;
+}
+
+.msg__bubble {
+  padding: 12px 16px;
+  border-radius: 20px;
+  font-size: 15px;
+  line-height: 1.82;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.msg--assistant .msg__bubble {
+  color: #f8f2fc;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.088), rgba(255, 255, 255, 0.045));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-top-left-radius: 6px;
+  box-shadow:
+    0 12px 30px -20px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.msg--user .msg__bubble {
+  color: var(--bubble-text);
+  background: var(--bubble-bg);
+  border: 1px solid var(--bubble-border);
+  border-top-right-radius: 6px;
+  box-shadow: var(--user-bubble-shadow);
+}
+
+.msg__action {
+  font-style: italic;
+  font-size: 0.95em;
+  letter-spacing: 0.02em;
+  color: var(--accent-strong);
+  opacity: 0.84;
+}
+
+.msg--user .msg__action {
+  color: var(--bubble-text);
+  opacity: 0.66;
+}
+
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .msg {
+    gap: 8px;
+  }
+
+  .msg__avatar {
+    width: 34px;
+    height: 34px;
+    margin-top: 19px;
+  }
+
+  .msg__main,
+  .msg--user .msg__main {
+    max-width: calc(100% - 44px);
+  }
+
+  .msg__bubble {
+    padding: 10px 13px;
+    font-size: 14.5px;
+    line-height: 1.78;
+    border-radius: 17px;
+  }
+
+  .msg--assistant .msg__bubble {
+    border-top-left-radius: 6px;
+  }
+
+  .msg--user .msg__bubble {
+    border-top-right-radius: 6px;
+  }
+}
+</style>

@@ -1,0 +1,22 @@
+{
+  "name": "echoes-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Echoes · 心语回响 后端服务",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "openai": "^7.74.1"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
+  }
+}

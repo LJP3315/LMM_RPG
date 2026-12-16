@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640" role="img" aria-label="白夜立绘">
+  <defs>
+    <linearGradient id="by-hair-back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9f2ff"/>
+      <stop offset="0.4" stop-color="#bccde7"/>
+      <stop offset="1" stop-color="#7e93b6"/>
+    </linearGradient>
+    <linearGradient id="by-hair-front" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#f6faff"/>
+      <stop offset="0.5" stop-color="#cbd9ee"/>
+      <stop offset="1" stop-color="#9bb0d1"/>
+    </linearGradient>
+    <linearGradient id="by-skin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3ef"/>
+      <stop offset="0.6" stop-color="#f6e0dc"/>
+      <stop offset="1" stop-color="#eac9c6"/>
+    </linearGradient>
+    <linearGradient id="by-skin-shadow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d7b0b1"/>
+      <stop offset="1" stop-color="#c79ea2"/>
+    </linearGradient>
+    <radialGradient id="by-iris" cx="50%" cy="34%" r="72%">
+      <stop offset="0" stop-color="#17335c"/>
+      <stop offset="0.42" stop-color="#3f78b8"/>
+      <stop offset="0.78" stop-color="#8fd0ff"/>
+      <stop offset="1" stop-color="#dcf5ff"/>
+    </radialGradient>
+    <linearGradient id="by-coat" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2c446f"/>
+      <stop offset="0.55" stop-color="#182642"/>
+      <stop offset="1" stop-color="#0d1529"/>
+    </linearGradient>
+    <linearGradient id="by-lapel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a588c"/>
+      <stop offset="1" stop-color="#22385f"/>
+    </linearGradient>
+    <linearGradient id="by-shirt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2a47"/>
+      <stop offset="1" stop-color="#0a1120"/>
+    </linearGradient>
+    <clipPath id="by-eye-clip">
+      <path d="M 166 294 C 172 274 200 266 222 284 C 222 300 210 314 192 316 C 178 316 168 308 166 294 Z"/>
+    </clipPath>
+    <clipPath id="by-face-clip">
+      <path d="M 240 392 C 214 392 186 376 170 344 C 155 314 150 270 156 232 C 166 174 198 148 240 146 C 282 148 314 174 324 232 C 330 270 325 314 310 344 C 294 376 266 392 240 392 Z"/>
+    </clipPath>
+    <g id="by-eye">
+      <path d="M 166 294 C 172 274 200 266 222 284 C 222 300 210 314 192 316 C 178 316 168 308 166 294 Z" fill="#fbfdff"/>
+      <g clip-path="url(#by-eye-clip)">
+        <ellipse cx="194" cy="292" rx="17.5" ry="21" fill="url(#by-iris)"/>
+        <ellipse cx="194" cy="292" rx="7.4" ry="11" fill="#0e213d"/>
+        <ellipse cx="194" cy="302" rx="11.5" ry="7" fill="#c9efff" opacity="0.62"/>
+        <path d="M 170 276 C 184 268 204 267 222 278 L 222 264 L 170 264 Z" fill="#17335c" opacity="0.26"/>
+        <circle cx="186" cy="283" r="5" fill="#ffffff"/>
+        <circle cx="202" cy="300" r="2.4" fill="#ffffff" opacity="0.95"/>
+      </g>
+      <path d="M 162 293 C 168 268 200 258 226 281" fill="none" stroke="#2f3f5e" stroke-width="5.2" stroke-linecap="round"/>
+      <path d="M 163 288 C 158 283 155 278 154 271" fill="none" stroke="#2f3f5e" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M 178 312 C 191 318 208 315 218 305" fill="none" stroke="#7d92b4" stroke-width="2" stroke-linecap="round" opacity="0.45"/>
+      <path d="M 172 268 C 186 259 204 259 218 267" fill="none" stroke="#7d92b4" stroke-width="2" stroke-linecap="round" opacity="0.35"/>
+    </g>
+  </defs>
+
+  <!-- 后发 -->
+  <path d="M 240 74 C 160 74 110 134 108 218 C 106 296 102 370 94 448 C 88 512 82 566 72 612 C 98 596 116 604 132 624 C 144 596 156 578 168 562 L 312 562 C 324 580 336 600 350 624 C 366 604 384 596 408 612 C 398 566 392 512 386 448 C 378 370 374 296 372 218 C 370 134 320 74 240 74 Z" fill="url(#by-hair-back)" stroke="#566a8e" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 126 292 C 120 384 114 480 98 586" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.42"/>
+  <path d="M 354 292 C 360 384 366 480 382 586" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.42"/>
+  <path d="M 108 430 C 102 500 96 552 88 592" fill="none" stroke="#6d82a8" stroke-width="3" stroke-linecap="round" opacity="0.45"/>
+  <path d="M 372 430 C 378 500 384 552 392 592" fill="none" stroke="#6d82a8" stroke-width="3" stroke-linecap="round" opacity="0.45"/>
+  <path d="M 142 470 C 140 520 138 560 130 606" fill="none" stroke="#dfeaf9" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
+  <path d="M 338 470 C 340 520 342 560 350 606" fill="none" stroke="#dfeaf9" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
+
+  <!-- 颈部 -->
+  <path d="M 218 362 L 218 418 C 218 432 262 432 262 418 L 262 362 Z" fill="url(#by-skin)"/>
+  <path d="M 218 378 C 232 398 250 398 262 380 L 262 400 C 248 412 230 410 218 398 Z" fill="url(#by-skin-shadow)" opacity="0.85"/>
+
+  <!-- 高领内搭 -->
+  <path d="M 204 390 C 216 410 264 410 276 390 L 280 440 C 262 456 218 456 200 440 Z" fill="url(#by-shirt)" stroke="#080e1a" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M 208 404 C 222 418 258 418 272 404" fill="none" stroke="#3d5684" stroke-width="2.5" stroke-linecap="round" opacity="0.8"/>
+
+  <!-- 外套 -->
+  <path d="M 216 406 C 174 418 126 442 104 488 C 86 526 76 580 70 640 L 410 640 C 404 580 394 526 376 488 C 354 442 306 418 264 406 Z" fill="url(#by-coat)" stroke="#0b1326" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 210 412 C 222 438 258 438 270 412 L 292 460 L 274 640 L 206 640 L 188 460 Z" fill="url(#by-shirt)" stroke="#080e1a" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M 150 452 C 134 480 122 522 114 574" fill="none" stroke="#4f73ad" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <path d="M 330 452 C 346 480 358 522 366 574" fill="none" stroke="#4f73ad" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <path d="M 214 408 C 196 420 180 446 178 478 L 210 640 L 242 640 L 220 486 C 212 456 210 428 218 408 Z" fill="url(#by-lapel)" stroke="#0b1326" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M 266 408 C 284 420 300 446 302 478 L 270 640 L 238 640 L 260 486 C 268 456 270 428 262 408 Z" fill="url(#by-lapel)" stroke="#0b1326" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M 218 410 C 204 432 198 456 202 486 L 228 640" fill="none" stroke="#a8cdf0" stroke-width="2.6" stroke-linecap="round" opacity="0.9"/>
+  <path d="M 262 410 C 276 432 282 456 278 486 L 252 640" fill="none" stroke="#a8cdf0" stroke-width="2.6" stroke-linecap="round" opacity="0.9"/>
+  <path d="M 120 528 C 112 562 108 598 106 634" fill="none" stroke="#5d7fb5" stroke-width="2.4" stroke-linecap="round" opacity="0.4"/>
+  <path d="M 360 528 C 368 562 372 598 374 634" fill="none" stroke="#5d7fb5" stroke-width="2.4" stroke-linecap="round" opacity="0.4"/>
+  <g transform="translate(240 520)">
+    <path d="M 0 -13 L 11 0 L 0 13 L -11 0 Z" fill="#cfe6fb" stroke="#6f8db6" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M 0 -5 L 4.2 0 L 0 5 L -4.2 0 Z" fill="#6f9ed0"/>
+  </g>
+
+  <!-- 耳朵 -->
+  <path d="M 160 270 C 143 262 136 286 142 310 C 146 326 156 332 164 324 Z" fill="url(#by-skin)" stroke="#c79ea2" stroke-width="2.2"/>
+  <path d="M 320 270 C 337 262 344 286 338 310 C 334 326 324 332 316 324 Z" fill="url(#by-skin)" stroke="#c79ea2" stroke-width="2.2"/>
+  <path d="M 152 284 C 148 294 150 306 155 314" fill="none" stroke="#cfa7aa" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M 328 284 C 332 294 330 306 325 314" fill="none" stroke="#cfa7aa" stroke-width="2.2" stroke-linecap="round"/>
+
+  <!-- 脸 -->
+  <path d="M 240 392 C 214 392 186 376 170 344 C 155 314 150 270 156 232 C 166 174 198 148 240 146 C 282 148 314 174 324 232 C 330 270 325 314 310 344 C 294 376 266 392 240 392 Z" fill="url(#by-skin)" stroke="#b1858c" stroke-width="2.6" stroke-linejoin="round"/>
+  <g clip-path="url(#by-face-clip)">
+    <path d="M 150 196 C 190 262 290 262 330 196 L 330 140 L 150 140 Z" fill="#7f95b8" opacity="0.15"/>
+    <ellipse cx="184" cy="336" rx="22" ry="8" fill="#f2a3a8" opacity="0.18"/>
+    <ellipse cx="296" cy="336" rx="22" ry="8" fill="#f2a3a8" opacity="0.18"/>
+  </g>
+
+  <!-- 眼睛（略窄，神情更冷静） -->
+  <g transform="translate(0 294) scale(1 0.88) translate(0 -294)">
+    <use href="#by-eye"/>
+    <use href="#by-eye" transform="translate(480 0) scale(-1 1)"/>
+  </g>
+
+  <!-- 眉毛 -->
+  <path d="M 170 250 C 186 247 204 252 218 260" fill="none" stroke="#6d82a8" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M 310 250 C 294 247 276 252 262 260" fill="none" stroke="#6d82a8" stroke-width="4.2" stroke-linecap="round"/>
+
+  <!-- 鼻子与嘴 -->
+  <path d="M 240 322 C 237 329 237 333 242 335" fill="none" stroke="#c09099" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 228 356 C 236 353 244 353 252 355" fill="none" stroke="#a5646e" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M 234 365 C 238 366 242 366 246 365" fill="none" stroke="#c78d96" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+
+  <!-- 前发：偏分长刘海 -->
+  <path d="M 146 256 C 134 166 182 94 240 92 C 304 94 348 164 334 256 C 332 234 326 214 316 198 C 316 224 308 246 294 264 C 294 234 286 208 272 190 C 266 214 254 234 238 248 C 244 214 244 180 236 150 C 222 186 202 222 176 248 C 182 224 184 202 180 184 C 170 212 158 236 146 256 Z" fill="url(#by-hair-front)" stroke="#566a8e" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 152 206 C 136 268 130 344 134 420 C 136 468 130 514 118 552 C 140 534 152 502 156 462 C 162 400 160 326 170 258 Z" fill="url(#by-hair-front)" stroke="#566a8e" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 328 206 C 344 268 350 344 346 420 C 344 468 350 514 362 552 C 340 534 328 502 324 462 C 318 400 320 326 310 258 Z" fill="url(#by-hair-front)" stroke="#566a8e" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 168 160 C 190 126 224 108 264 106" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" opacity="0.55"/>
+  <path d="M 284 116 C 304 128 320 146 328 168" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity="0.4"/>
+  <path d="M 164 244 C 154 300 152 360 158 420" fill="none" stroke="#eef7ff" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <path d="M 316 244 C 326 300 328 360 322 420" fill="none" stroke="#eef7ff" stroke-width="3" stroke-linecap="round" opacity="0.45"/>
+  <path d="M 248 164 C 254 190 260 214 266 232" fill="none" stroke="#6d82a8" stroke-width="2.4" stroke-linecap="round" opacity="0.55"/>
+  <path d="M 206 190 C 196 212 186 230 176 242" fill="none" stroke="#6d82a8" stroke-width="2.4" stroke-linecap="round" opacity="0.55"/>
+
+  <!-- 月牙发饰 -->
+  <g transform="translate(322 196) rotate(18)">
+    <rect x="-24" y="-2.5" width="46" height="5" rx="2.5" fill="#d7e8fb" stroke="#6f8db6" stroke-width="1.5"/>
+    <path d="M 16 -12 A 11 11 0 1 0 24 4 A 8.5 8.5 0 1 1 16 -12 Z" fill="#e8f4ff" stroke="#6f8db6" stroke-width="1.8" stroke-linejoin="round"/>
+    <circle cx="23" cy="-5" r="2.2" fill="#8cc6f5"/>
+  </g>
+</svg>

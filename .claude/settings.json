@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep -E '^\\(vue|vue-router|pinia|axios\\)$')",
+      "Bash(npm ls *)"
+    ]
+  }
+}

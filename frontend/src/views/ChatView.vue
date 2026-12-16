@@ -1,0 +1,1217 @@
+<script setup>
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
+import AppIcon from '@/components/AppIcon.vue';
+import CharacterNav from '@/components/CharacterNav.vue';
+import CharacterStage from '@/components/CharacterStage.vue';
+import ChatComposer from '@/components/ChatComposer.vue';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import MessageBubble from '@/components/MessageBubble.vue';
+import TypingIndicator from '@/components/TypingIndicator.vue';
+import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
+import { SITE_TITLE, STAGE_COLLAPSED_KEY } from '@/config/constants';
+import { useCharacterStore } from '@/stores/characters';
+import { hasConversation, useChatStore } from '@/stores/chat';
+
+const route = useRoute();
+const router = useRouter();
+const characterStore = useCharacterStore();
+const chatStore = useChatStore();
+
+const scrollEl = ref(null);
+const composerRef = ref(null);
+const stickToBottom = ref(true);
+const showScrollButton = ref(false);
+const dialog = ref({ open: false, type: '' });
+
+function readStageCollapsed() {
+  try {
+    return globalThis.localStorage?.getItem(STAGE_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const stageCollapsed = ref(readStageCollapsed());
+
+function toggleStage() {
+  stageCollapsed.value = !stageCollapsed.value;
+  try {
+    globalThis.localStorage?.setItem(STAGE_COLLAPSED_KEY, stageCollapsed.value ? '1' : '0');
+  } catch {
+    // 本地存储不可用时仅保留本次会话内的状态
+  }
+  nextTick(() => {
+    if (stickToBottom.value) scrollToBottom(false);
+  });
+}
+
+const characterId = computed(() => String(route.params.characterId || ''));
+const character = computed(() => characterStore.byId(characterId.value));
+const theme = computed(() => getCharacterTheme(characterId.value));
+const themeVars = computed(() => themeToCssVars(theme.value));
+
+const slot = computed(() => chatStore.slotOf(characterId.value));
+const messages = computed(() => slot.value?.messages || []);
+const pending = computed(() => Boolean(slot.value?.pending));
+const failed = computed(() => (!pending.value && slot.value?.failed) || null);
+const draft = computed(() => slot.value?.draft || '');
+const hasReal = computed(() => hasConversation(slot.value));
+const hasAny = computed(() => messages.value.length > 0);
+const isGreetingOnly = computed(
+  () => messages.value.length > 0 && messages.value.every((message) => message.isGreeting),
+);
+const starters = computed(() => (character.value?.starters || []).filter(Boolean));
+const showSuggestions = computed(
+  () => !pending.value && !failed.value && isGreetingOnly.value && starters.value.length > 0,
+);
+
+const chapter = computed(() => {
+  const index = characterStore.list.findIndex((item) => item.id === characterId.value);
+  return String((index >= 0 ? index : 0) + 1).padStart(2, '0');
+});
+
+const showError = computed(
+  () => !characterStore.loaded && !characterStore.loading && Boolean(characterStore.error),
+);
+
+const statusText = computed(() => {
+  if (pending.value) return '正在组织语言…';
+  if (failed.value) return '上一条回应未送达';
+  if (hasReal.value) return '正在倾听你的每一句话';
+  return '等待你的第一句话';
+});
+
+const dialogContent = computed(() => {
+  const name = character.value?.name || '';
+  if (dialog.value.type === 'clear') {
+    return {
+      title: `清空与${name}的全部记录？`,
+      message: `这会移除你和${name}之间的所有对话，包括最初的问候，且无法恢复。其他角色的记录不会受影响。`,
+      confirmLabel: '清空记录',
+      danger: true,
+    };
+  }
+  if (dialog.value.type === 'new') {
+    return {
+      title: `与${name}重新开始？`,
+      message: `当前这段对话会结束，${name}会回到最初与你打招呼的样子。其他角色的记录不会受影响。`,
+      confirmLabel: '重新开始',
+      danger: false,
+    };
+  }
+  return { title: '', message: '', confirmLabel: '确认', danger: false };
+});
+
+/* ---------------- 滚动控制 ---------------- */
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function scrollToBottom(smooth = true) {
+  const el = scrollEl.value;
+  if (!el) return;
+  const behavior = smooth && !prefersReducedMotion() ? 'smooth' : 'auto';
+  el.scrollTo({ top: el.scrollHeight, behavior });
+  if (!smooth) {
+    stickToBottom.value = true;
+    showScrollButton.value = false;
+  }
+}
+
+function onScroll() {
+  const el = scrollEl.value;
+  if (!el) return;
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+  stickToBottom.value = distance < 80;
+  showScrollButton.value = distance > 160;
+}
+
+function jumpToBottom() {
+  stickToBottom.value = true;
+  scrollToBottom(true);
+}
+
+/* ---------------- 数据加载 ---------------- */
+
+async function init() {
+  await characterStore.load();
+  if (!characterStore.loaded) return;
+  chatStore.hydrate(characterStore.list);
+  if (!character.value) {
+    router.replace({ name: 'select' });
+    return;
+  }
+  await nextTick();
+  scrollToBottom(false);
+}
+
+async function retryLoad() {
+  await characterStore.load({ force: true });
+  if (!characterStore.loaded) return;
+  chatStore.hydrate(characterStore.list);
+  if (!character.value) {
+    router.replace({ name: 'select' });
+    return;
+  }
+  await nextTick();
+  scrollToBottom(false);
+}
+
+/* ---------------- 交互 ---------------- */
+
+async function onSend(text) {
+  const id = characterId.value;
+  const current = slot.value;
+  if (!id || !current || current.pending) return;
+  if (typeof text !== 'string' || !text.trim()) return;
+  stickToBottom.value = true;
+  await chatStore.send(id, text);
+  composerRef.value?.focus();
+}
+
+function onDraft(text) {
+  if (!characterId.value) return;
+  chatStore.setDraft(characterId.value, text);
+}
+
+async function onRetry() {
+  const id = characterId.value;
+  if (!id || pending.value || !slot.value?.failed) return;
+  stickToBottom.value = true;
+  await chatStore.retry(id);
+  composerRef.value?.focus();
+}
+
+function onSelect(id) {
+  if (!id || id === characterId.value) return;
+  router.push({ name: 'chat', params: { characterId: id } });
+}
+
+function goBack() {
+  router.push({ name: 'select' });
+}
+
+function openDialog(type) {
+  if (!character.value || pending.value) return;
+  if (type === 'clear' && !hasAny.value) return;
+  if (type === 'new' && !hasReal.value) return;
+  dialog.value = { open: true, type };
+}
+
+function closeDialog() {
+  dialog.value = { open: false, type: '' };
+}
+
+async function confirmDialog() {
+  const type = dialog.value.type;
+  const id = characterId.value;
+  if (!type || !id || pending.value) return;
+  if (type === 'clear') chatStore.clear(id);
+  else if (type === 'new') chatStore.startNew(id);
+  closeDialog();
+  stickToBottom.value = true;
+  await nextTick();
+  scrollToBottom(false);
+  composerRef.value?.focus();
+}
+
+/* ---------------- 监听 ---------------- */
+
+watch(
+  character,
+  (next) => {
+    if (!next) return;
+    document.title = `${next.name} · ${SITE_TITLE}`;
+    dialog.value = { open: false, type: '' };
+    stickToBottom.value = true;
+    showScrollButton.value = false;
+    nextTick(() => scrollToBottom(false));
+  },
+  { immediate: true },
+);
+
+watch([() => characterStore.loaded, characterId], () => {
+  if (characterStore.loaded && !character.value) {
+    router.replace({ name: 'select' });
+  }
+});
+
+watch(
+  () => messages.value.length,
+  (len, prevLen) => {
+    if (len <= prevLen) return;
+    const last = messages.value[len - 1];
+    if (last && last.role === 'user') stickToBottom.value = true;
+    if (stickToBottom.value) nextTick(() => scrollToBottom(true));
+  },
+);
+
+watch([pending, () => Boolean(failed.value)], () => {
+  if (stickToBottom.value) nextTick(() => scrollToBottom(true));
+});
+
+onMounted(init);
+</script>
+
+<template>
+  <div class="chat-page" :style="themeVars">
+    <AmbientBackdrop :theme="theme" />
+
+    <!-- 加载中 -->
+    <div v-if="!character && !showError && !characterStore.loaded" class="chat-state">
+      <div class="state-card" role="status" aria-live="polite">
+        <span class="state-spinner" aria-hidden="true"></span>
+        <p class="state-title">正在翻开故事…</p>
+        <p class="state-text">正在寻找属于你的同行者。</p>
+      </div>
+    </div>
+
+    <!-- 加载失败 -->
+    <div v-else-if="showError" class="chat-state">
+      <div class="state-card" role="alert">
+        <span class="state-icon" aria-hidden="true">
+          <AppIcon name="alert" :size="22" />
+        </span>
+        <p class="state-title">故事暂时打不开</p>
+        <p class="state-text">{{ characterStore.error }}</p>
+        <div class="state-actions">
+          <button type="button" class="state-btn state-btn--primary" @click="retryLoad">
+            <AppIcon name="retry" :size="15" />
+            <span>重新加载</span>
+          </button>
+          <button type="button" class="state-btn" @click="goBack">
+            <AppIcon name="back" :size="15" />
+            <span>返回选角</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 角色不存在：等待跳转回选角 -->
+    <div v-else-if="!character" class="chat-state">
+      <div class="state-card" role="status" aria-live="polite">
+        <p class="state-title">正在返回选角…</p>
+      </div>
+    </div>
+
+    <!-- 对话界面 -->
+    <div v-else class="chat-page__inner">
+      <CharacterNav
+        :characters="characterStore.list"
+        :active-id="characterId"
+        :conversations="chatStore.conversations"
+        @select="onSelect"
+        @back="goBack"
+      />
+
+      <main class="chat-main" :class="{ 'is-stage-collapsed': stageCollapsed }">
+        <CharacterStage v-if="!stageCollapsed" :character="character" :chapter="chapter" />
+
+        <section class="dialogue" :aria-label="`与${character.name}的对话`">
+          <header class="dialogue__head">
+            <div class="dialogue__who">
+              <span
+                class="dialogue__status"
+                :class="{ 'is-pending': pending, 'is-failed': Boolean(failed) }"
+                aria-hidden="true"
+              ></span>
+              <div class="dialogue__names">
+                <h2 class="dialogue__name">
+                  <span class="dialogue__realname">{{ character.name }}</span>
+                  <span class="dialogue__identity">{{ character.identity }}</span>
+                </h2>
+                <p class="dialogue__sub" aria-live="polite">{{ statusText }}</p>
+              </div>
+            </div>
+            <div class="dialogue__head-right">
+              <p class="dialogue__hint" aria-hidden="true">
+                <kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行
+              </p>
+              <div class="dialogue__tools">
+                <button
+                  type="button"
+                  class="head-btn head-btn--toggle"
+                  :aria-expanded="!stageCollapsed"
+                  :aria-label="stageCollapsed ? '展开角色面板' : '收起角色面板'"
+                  :title="stageCollapsed ? '展开角色面板' : '收起角色面板'"
+                  @click="toggleStage"
+                >
+                  <AppIcon :name="stageCollapsed ? 'chevron-right' : 'chevron-left'" :size="14" />
+                  <span>{{ stageCollapsed ? '展开角色' : '收起角色' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="head-btn"
+                  :disabled="pending || !hasReal"
+                  aria-label="新对话"
+                  :title="hasReal ? '结束当前篇章，回到最初的问候' : '当前已经是新对话'"
+                  @click="openDialog('new')"
+                >
+                  <AppIcon name="plus" :size="14" />
+                  <span>新对话</span>
+                </button>
+                <button
+                  type="button"
+                  class="head-btn head-btn--danger"
+                  :disabled="pending || !hasAny"
+                  aria-label="清空记录"
+                  :title="hasAny ? '清空与该角色的全部记录' : '暂无可清空的记录'"
+                  @click="openDialog('clear')"
+                >
+                  <AppIcon name="trash" :size="14" />
+                  <span>清空记录</span>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <p v-if="chatStore.storageWarning" class="dialogue__warning" role="status">
+            <AppIcon name="alert" :size="14" />
+            <span>{{ chatStore.storageWarning }}</span>
+          </p>
+
+          <div class="dialogue__body">
+            <div ref="scrollEl" class="dialogue__scroll" @scroll.passive="onScroll">
+              <div class="dialogue__messages" role="log" aria-live="polite" aria-relevant="additions text">
+                <!-- 已清空：安静的空白 -->
+                <div v-if="messages.length === 0" class="empty">
+                  <span class="empty__icon" aria-hidden="true">
+                    <AppIcon name="sparkles" :size="22" />
+                  </span>
+                  <h3 class="empty__title">这里暂时很安静</h3>
+                  <p class="empty__text">
+                    与{{ character.name }}的记录已经清空。想重新开始的话，先打个招呼吧。
+                  </p>
+                  <ul v-if="starters.length" class="starters" aria-label="开场话题">
+                    <li v-for="starter in starters" :key="starter">
+                      <button type="button" class="starter" :disabled="pending" @click="onSend(starter)">
+                        {{ starter }}
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+
+                <template v-else>
+                  <MessageBubble
+                    v-for="message in messages"
+                    :key="message.id"
+                    :message="message"
+                    :character="character"
+                  />
+
+                  <TypingIndicator v-if="pending" :character="character" />
+
+                  <div v-if="failed" class="fail" role="alert">
+                    <span class="fail__icon" aria-hidden="true">
+                      <AppIcon name="alert" :size="16" />
+                    </span>
+                    <div class="fail__body">
+                      <p class="fail__title">回应没能送达</p>
+                      <p class="fail__text">{{ failed.error }}</p>
+                    </div>
+                    <button
+                      v-if="failed.retryable"
+                      type="button"
+                      class="fail__retry"
+                      :disabled="pending"
+                      @click="onRetry"
+                    >
+                      <AppIcon name="retry" :size="14" />
+                      <span>重试</span>
+                    </button>
+                  </div>
+
+                  <div v-if="showSuggestions" class="suggest">
+                    <span class="suggest__label">不知道说什么？试试：</span>
+                    <ul class="starters" aria-label="推荐话题">
+                      <li v-for="starter in starters" :key="starter">
+                        <button
+                          type="button"
+                          class="starter"
+                          :disabled="pending"
+                          @click="onSend(starter)"
+                        >
+                          {{ starter }}
+                        </button>
+                      </li>
+                    </ul>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <Transition name="fade">
+              <button
+                v-if="showScrollButton"
+                type="button"
+                class="scroll-down"
+                aria-label="回到最新消息"
+                title="回到最新消息"
+                @click="jumpToBottom"
+              >
+                <AppIcon name="arrow-down" :size="16" />
+              </button>
+            </Transition>
+          </div>
+
+          <ChatComposer
+            ref="composerRef"
+            :character="character"
+            :draft="draft"
+            :pending="pending"
+            @update:draft="onDraft"
+            @send="onSend"
+          />
+        </section>
+      </main>
+    </div>
+
+    <ConfirmDialog
+      :open="dialog.open"
+      :title="dialogContent.title"
+      :message="dialogContent.message"
+      :confirm-label="dialogContent.confirmLabel"
+      :danger="dialogContent.danger"
+      :busy="pending"
+      @confirm="confirmDialog"
+      @cancel="closeDialog"
+    />
+  </div>
+</template>
+
+<style scoped>
+.chat-page {
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  color: var(--ink);
+}
+
+.chat-page__inner {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  gap: 18px;
+  width: 100%;
+  max-width: 1720px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 18px;
+}
+
+.chat-main {
+  display: grid;
+  grid-template-columns: clamp(240px, 24vw, 340px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-main.is-stage-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ---------------- 对话面板 ---------------- */
+.dialogue {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 28px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(20, 16, 38, 0.78), rgba(11, 9, 24, 0.72));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(22px) saturate(1.2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+}
+
+.dialogue__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 22px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dialogue__who {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.dialogue__status {
+  position: relative;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.9);
+}
+
+.dialogue__status.is-pending::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px solid var(--accent);
+  animation: status-ping 1.3s ease-out infinite;
+}
+
+.dialogue__status.is-failed {
+  background: #ff9d8c;
+  box-shadow: 0 0 12px rgba(255, 140, 120, 0.85);
+}
+
+.dialogue__names {
+  min-width: 0;
+}
+
+.dialogue__name {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+  color: #fbf6ff;
+  white-space: nowrap;
+}
+
+.dialogue__identity {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dialogue__sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dialogue__head-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  min-width: 0;
+}
+
+.dialogue__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.dialogue__hint kbd {
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.dialogue__tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.head-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(244, 238, 252, 0.82);
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.2s var(--ease-out);
+}
+
+.head-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #fff;
+}
+
+.head-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.head-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.head-btn--toggle {
+  color: var(--accent-strong);
+  border-color: rgba(var(--accent-rgb), 0.3);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+
+.head-btn--toggle:hover:not(:disabled) {
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: rgba(var(--accent-rgb), 0.5);
+}
+
+.head-btn--danger:hover:not(:disabled) {
+  color: #ffd9d3;
+  border-color: rgba(255, 150, 138, 0.5);
+  background: rgba(120, 34, 30, 0.42);
+}
+
+.dialogue__warning {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 22px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ffd2c6;
+  background: rgba(255, 140, 120, 0.12);
+  border-bottom: 1px solid rgba(255, 160, 140, 0.18);
+}
+
+.dialogue__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.dialogue__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px 22px 10px;
+  scrollbar-width: thin;
+}
+
+.dialogue__messages {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 920px;
+  min-height: 100%;
+  margin: 0 auto;
+}
+
+/* 滚动到底部按钮 */
+.scroll-down {
+  position: absolute;
+  right: 22px;
+  bottom: 14px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(20, 16, 38, 0.88);
+  color: var(--accent-strong);
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition:
+    transform 0.2s var(--ease-out),
+    background 0.2s ease;
+}
+
+.scroll-down:hover {
+  transform: translateY(-2px);
+  background: rgba(34, 27, 60, 0.94);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* ---------------- 空状态 / 推荐话题 ---------------- */
+.empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 540px;
+  padding: 20px 8px;
+}
+
+.empty__icon {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+  box-shadow: 0 0 34px -8px rgba(var(--accent-rgb), 0.5);
+}
+
+.empty__title {
+  margin-top: 14px;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #fbf6ff;
+}
+
+.empty__text {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+
+.starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.empty .starters {
+  margin-top: 18px;
+  justify-content: center;
+}
+
+.starter {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--accent-rgb), 0.32);
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s var(--ease-out);
+}
+
+.starter:hover:not(:disabled) {
+  background: rgba(var(--accent-rgb), 0.2);
+  border-color: rgba(var(--accent-rgb), 0.55);
+  transform: translateY(-1px);
+}
+
+.starter:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.starter:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.suggest {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-left: 50px;
+}
+
+.suggest__label {
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
+}
+
+/* ---------------- 失败重试 ---------------- */
+.fail {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-left: 50px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: rgba(255, 130, 110, 0.1);
+  border: 1px solid rgba(255, 150, 130, 0.26);
+  animation: fail-in 0.3s var(--ease-out) both;
+}
+
+.fail__icon {
+  flex: none;
+  margin-top: 1px;
+  color: #ffb3a3;
+}
+
+.fail__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.fail__title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #ffd9cf;
+}
+
+.fail__text {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: rgba(255, 228, 220, 0.82);
+  overflow-wrap: anywhere;
+}
+
+.fail__retry {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 180, 165, 0.45);
+  background: rgba(255, 170, 150, 0.16);
+  color: #ffe3da;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    transform 0.2s var(--ease-out);
+}
+
+.fail__retry:hover:not(:disabled) {
+  background: rgba(255, 170, 150, 0.28);
+  transform: translateY(-1px);
+}
+
+.fail__retry:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.fail__retry:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@keyframes fail-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes status-ping {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+/* ---------------- 加载 / 错误状态 ---------------- */
+.chat-state {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px;
+}
+
+.state-card {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 34px 28px;
+  border-radius: 28px;
+  background: rgba(22, 18, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.state-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--accent);
+  animation: state-spin 0.9s linear infinite;
+}
+
+.state-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  color: #ffcfc2;
+  background: rgba(255, 150, 130, 0.14);
+  border: 1px solid rgba(255, 170, 150, 0.3);
+}
+
+.state-title {
+  margin-top: 16px;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #fbf6ff;
+}
+
+.state-text {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+}
+
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.state-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4eefc;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition:
+    transform 0.2s var(--ease-out),
+    background 0.2s ease;
+}
+
+.state-btn:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.state-btn--primary {
+  border-color: transparent;
+  background: linear-gradient(135deg, #d9c9ff, #a48ff0);
+  color: #1c1533;
+  font-weight: 600;
+  box-shadow: 0 12px 28px -12px rgba(140, 120, 230, 0.7);
+}
+
+.state-btn--primary:hover {
+  background: linear-gradient(135deg, #e2d5ff, #b09df5);
+}
+
+@keyframes state-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------------- 响应式 ---------------- */
+@media (max-width: 1180px) {
+  .chat-page__inner {
+    grid-template-columns: 244px minmax(0, 1fr);
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .chat-main {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 1440px) {
+  .dialogue__hint {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .chat-main {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .dialogue {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .head-btn {
+    width: 30px;
+    padding: 0;
+  }
+
+  .head-btn span {
+    display: none;
+  }
+
+  .dialogue__head-right {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 960px) {
+  .chat-page__inner {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    max-width: 780px;
+    padding: 8px 10px max(8px, env(safe-area-inset-bottom));
+  }
+
+  .chat-main {
+    gap: 8px;
+  }
+
+  .dialogue {
+    border-radius: 22px;
+  }
+
+  .dialogue__head {
+    padding: 9px 14px 8px;
+  }
+
+  .dialogue__name {
+    font-size: 15px;
+    gap: 7px;
+  }
+
+  .dialogue__identity {
+    display: none;
+  }
+
+  .dialogue__warning {
+    padding: 7px 14px;
+    font-size: 11.5px;
+  }
+
+  .dialogue__scroll {
+    padding: 14px 12px 8px;
+  }
+
+  .dialogue__messages {
+    gap: 14px;
+  }
+
+  .suggest {
+    padding-left: 42px;
+  }
+
+  .fail {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .scroll-down {
+    right: 14px;
+    bottom: 10px;
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (max-width: 420px) {
+  .chat-page__inner {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .dialogue__head {
+    padding: 8px 12px 7px;
+  }
+
+  .starter {
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+
+  .fail__retry {
+    margin-left: 26px;
+  }
+}
+</style>

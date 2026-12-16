@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640" role="img" aria-label="角色立绘占位图">
+  <defs>
+    <linearGradient id="ph-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b3560"/>
+      <stop offset="1" stop-color="#17142b"/>
+    </linearGradient>
+    <linearGradient id="ph-figure" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d9d2f5"/>
+      <stop offset="1" stop-color="#8a7fbd"/>
+    </linearGradient>
+    <radialGradient id="ph-glow" cx="50%" cy="35%" r="60%">
+      <stop offset="0" stop-color="#b9a7ff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#b9a7ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="480" height="640" fill="url(#ph-bg)"/>
+  <circle cx="240" cy="240" r="230" fill="url(#ph-glow)"/>
+  <g fill="url(#ph-figure)" opacity="0.9">
+    <path d="M 240 150 C 188 150 150 190 150 246 C 150 296 172 338 206 354 L 206 388 C 150 406 106 446 92 640 L 388 640 C 374 446 330 406 274 388 L 274 354 C 308 338 330 296 330 246 C 330 190 292 150 240 150 Z"/>
+  </g>
+  <g fill="none" stroke="#efeaff" stroke-width="5" stroke-linecap="round" opacity="0.85">
+    <path d="M 216 276 Q 226 268 236 276"/>
+    <path d="M 244 276 Q 254 268 264 276"/>
+    <path d="M 226 314 Q 240 324 254 314"/>
+  </g>
+  <text x="240" y="96" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="28" letter-spacing="8" fill="#efeaff" opacity="0.85">ECHOES</text>
+</svg>
