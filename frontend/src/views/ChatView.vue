@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -56,6 +56,18 @@ const slot = computed(() => chatStore.slotOf(characterId.value));
 const messages = computed(() => slot.value?.messages || []);
 const pending = computed(() => Boolean(slot.value?.pending));
 const failed = computed(() => (!pending.value && slot.value?.failed) || null);
+const streamingText = computed(() => (pending.value ? slot.value?.streamingText || '' : ''));
+const isStreaming = computed(() => pending.value && streamingText.value.length > 0);
+const streamingMessage = computed(() =>
+  isStreaming.value
+    ? {
+        id: '__streaming__',
+        role: 'assistant',
+        content: streamingText.value,
+        createdAt: slot.value?.lastActiveTime || Date.now(),
+      }
+    : null,
+);
 const draft = computed(() => slot.value?.draft || '');
 const hasReal = computed(() => hasConversation(slot.value));
 const hasAny = computed(() => messages.value.length > 0);
@@ -77,8 +89,8 @@ const showError = computed(
 );
 
 const statusText = computed(() => {
-  if (pending.value) return '正在组织语言…';
-  if (failed.value) return '上一条回应未送达';
+  if (pending.value) return isStreaming.value ? '正在回应…' : '正在组织语言…';
+  if (failed.value) return failed.value.stopped ? '已停止生成' : '上一条回应未送达';
   if (hasReal.value) return '正在倾听你的每一句话';
   return '等待你的第一句话';
 });
@@ -138,6 +150,26 @@ function jumpToBottom() {
   scrollToBottom(true);
 }
 
+// 流式增量可能非常密集，用 requestAnimationFrame 合并滚动，避免每个分片都触发布局
+let cancelStreamScroll = null;
+
+function scheduleStreamScroll() {
+  if (cancelStreamScroll) return;
+  const raf =
+    typeof globalThis.requestAnimationFrame === 'function'
+      ? globalThis.requestAnimationFrame
+      : (callback) => setTimeout(callback, 16);
+  const caf =
+    typeof globalThis.cancelAnimationFrame === 'function'
+      ? globalThis.cancelAnimationFrame
+      : clearTimeout;
+  const id = raf(() => {
+    cancelStreamScroll = null;
+    if (stickToBottom.value) scrollToBottom(false);
+  });
+  cancelStreamScroll = () => caf(id);
+}
+
 /* ---------------- 数据加载 ---------------- */
 
 async function init() {
@@ -187,6 +219,12 @@ async function onRetry() {
   stickToBottom.value = true;
   await chatStore.retry(id);
   composerRef.value?.focus();
+}
+
+function onStop() {
+  const id = characterId.value;
+  if (!id || !pending.value) return;
+  chatStore.stop(id);
 }
 
 function onSelect(id) {
@@ -257,7 +295,19 @@ watch([pending, () => Boolean(failed.value)], () => {
   if (stickToBottom.value) nextTick(() => scrollToBottom(true));
 });
 
+watch(
+  () => streamingText.value.length,
+  () => {
+    if (stickToBottom.value) scheduleStreamScroll();
+  },
+);
+
 onMounted(init);
+
+onUnmounted(() => {
+  cancelStreamScroll?.();
+  cancelStreamScroll = null;
+});
 </script>
 
 <template>
@@ -406,14 +456,22 @@ onMounted(init);
                     :character="character"
                   />
 
-                  <TypingIndicator v-if="pending" :character="character" />
+                  <MessageBubble
+                    v-if="streamingMessage"
+                    :key="streamingMessage.id"
+                    :message="streamingMessage"
+                    :character="character"
+                    streaming
+                  />
+
+                  <TypingIndicator v-if="pending && !isStreaming" :character="character" />
 
                   <div v-if="failed" class="fail" role="alert">
                     <span class="fail__icon" aria-hidden="true">
                       <AppIcon name="alert" :size="16" />
                     </span>
                     <div class="fail__body">
-                      <p class="fail__title">回应没能送达</p>
+                      <p class="fail__title">{{ failed.stopped ? '已停止生成' : '回应没能送达' }}</p>
                       <p class="fail__text">{{ failed.error }}</p>
                     </div>
                     <button
@@ -468,6 +526,7 @@ onMounted(init);
             :pending="pending"
             @update:draft="onDraft"
             @send="onSend"
+            @stop="onStop"
           />
         </section>
       </main>

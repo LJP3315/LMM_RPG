@@ -32,7 +32,7 @@
 - **对话页（核心）**：宽屏下为左右分栏布局
   - 左侧角色导航：三位角色头像、最近一条消息预览与时间，可随时切换，当前角色高亮；
   - 角色面板：大尺寸立绘、姓名、身份、性格标签与台词；可通过对话标题栏的「收起角色 / 展开角色」按钮收起，把空间让给对话；「新对话」「清空记录」也位于对话标题栏右侧，不会遮挡立绘；
-  - 对话区：占据剩余全部宽高，聊天气泡区分玩家与角色，角色回复中 `（动作/神态描写）` 会以独立样式呈现；底部输入区支持 Enter 发送、Shift+Enter 换行、中文输入法组词期间按 Enter 不会误发送；生成中显示「正在组织语言…」的打字动画并阻止重复发送；实时字数统计（上限 2000 字）。
+  - 对话区：占据剩余全部宽高，聊天气泡区分玩家与角色，角色回复中 `（动作/神态描写）` 会以独立样式呈现；角色回复采用真实流式输出，逐段实时显示并带闪烁光标；等待首段回复时显示「正在组织语言…」动画，生成中可点击「停止」中止并保留已生成内容；底部输入区支持 Enter 发送、Shift+Enter 换行、中文输入法组词期间按 Enter 不会误发送；生成中阻止重复发送；实时字数统计（上限 2000 字）。
   - 窄屏（≤ 720px）自动切换为角色横幅在上、对话在下的布局。
 - **真实模型对话**：前端只把角色 ID、消息与历史记录发给自己的后端，由后端加载该角色的 System Prompt、清洗历史并调用模型；API Key 仅存在于后端环境变量。
 - **角色隔离**：三位角色各自拥有独立的 System Prompt、对话记录、上下文与未读状态；与林知夏的对话绝不会出现在白夜的上下文里。
@@ -208,7 +208,8 @@ curl http://localhost:3001/api/characters
 │   │       ├── characters.js    # GET /api/characters
 │   │       └── chat.js          # POST /api/chat
 │   └── test/
-│       └── api.test.js          # 后端接口测试（node:test + supertest）
+│       ├── api.test.js          # 后端接口测试（node:test + supertest）
+│       └── streaming.test.js    # SSE 流式输出与取消测试
 └── frontend/
     ├── index.html
     ├── package.json
@@ -227,7 +228,8 @@ curl http://localhost:3001/api/characters
         ├── api/
         │   ├── http.js          # Axios 实例与统一错误映射
         │   ├── characters.js    # 获取角色列表
-        │   └── chat.js          # 发送消息
+        │   ├── sse.js           # 增量 SSE 解析器
+        │   └── chat.js          # 发送消息（流式 fetch + SSE，保留普通 JSON 请求）
         ├── stores/
         │   ├── characters.js    # 角色列表状态
         │   └── chat.js          # 按角色隔离的对话、草稿、重试与持久化
@@ -244,7 +246,7 @@ curl http://localhost:3001/api/characters
         │   ├── CharacterStage.vue   # 角色立绘与档案舞台
         │   ├── MessageBubble.vue    # 对话气泡
         │   ├── TypingIndicator.vue  # 「正在组织语言」动画
-        │   ├── ChatComposer.vue     # 输入框与发送按钮
+        │   ├── ChatComposer.vue     # 输入框与发送 / 停止按钮
         │   └── ConfirmDialog.vue    # 清空 / 重新开始确认弹窗
         └── views/
             ├── CharacterSelectView.vue  # 角色选择页
@@ -336,15 +338,17 @@ curl http://localhost:3001/api/characters
   "history": [
     { "role": "user", "content": "上一句" },
     { "role": "assistant", "content": "上一句回复" }
-  ]
+  ],
+  "stream": true
 }
 ```
 
 - `characterId`：`zhixia` / `baiye` / `natsume` 之一，否则返回 `INVALID_CHARACTER`。
 - `message`：当前消息，去除首尾空白后不能为空，最长 2000 字。
 - `history`：可选，数组，元素为 `{ role, content }`。**只能作为对话上下文**，服务端只接受 `user` 与 `assistant` 两种角色，`system`、`tool` 等其他内容会被直接丢弃；连续同角色消息会被合并；开头不是 `user` 的消息会被丢弃；按条数与字符预算从最新消息向前截断。
+- `stream`：可选布尔值。为 `true` 时以 SSE 流式返回模型增量（见下文「流式响应」）；省略或为其他值时为普通 JSON 一次性返回。前端对话页默认使用流式模式。
 
-成功响应：
+成功响应（非流式）：
 
 ```json
 {
@@ -352,6 +356,32 @@ curl http://localhost:3001/api/characters
   "reply": "（轻轻放下手里的书，认真地看着你）……"
 }
 ```
+
+#### 流式响应（`stream: true`）
+
+响应头为 `Content-Type: text/event-stream; charset=utf-8`、`Cache-Control: no-cache, no-transform`，HTTP 状态码固定为 `200`。模型调用开启 `stream: true`，上游每推送一段增量，后端立即以 SSE 事件转发（不缓冲、不自行切分、不裁剪空白）：
+
+```
+event: delta
+data: {"text":"（轻轻放下手里的书，"}
+
+event: delta
+data: {"text":"认真地看着你）……"}
+
+event: done
+data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
+```
+
+| 事件 | data 结构 | 说明 |
+| --- | --- | --- |
+| `delta` | `{ "text": "..." }` | 模型新产出的增量文本，前端按顺序追加显示 |
+| `done` | `{ "reply": "..." }` | 生成完成，`reply` 为去除首尾空白后的完整回复 |
+| `error` | `{ "success": false, "error": { "code", "message", "retryable" } }` | 生成中途失败或回复为空（`EMPTY_REPLY` / `INTERNAL_ERROR` 等），已收到的 `delta` 仍然有效 |
+
+- 服务端每 15 秒发送一次 SSE 注释行 `: ping` 作为心跳，防止代理因空闲断开连接；
+- 参数校验与限流发生在发送 SSE 响应头之前，因此这类错误仍返回对应的 HTTP 状态码与普通 JSON 错误结构；
+- 客户端断开连接（关闭页面、点击「停止」中止请求）时，后端通过 `res` 的 `close` 事件感知并中止上游模型请求（通过 `AbortSignal` 传给 OpenAI SDK），不会继续消耗模型额度，也不记录失败日志；
+- 后端为流式响应维护逐分片空闲超时（`MODEL_TIMEOUT_MS`）：上游超过该时间没有新分片时中止上游请求，并发送 `MODEL_TIMEOUT` 的 `error` 事件。
 
 错误响应统一格式：
 
@@ -396,11 +426,12 @@ curl http://localhost:3001/api/characters
 
 ### 一次对话的完整流程
 
-1. 前端 `POST /api/chat`，只发送 `characterId`、当前 `message` 与该角色的历史记录 `history`；
+1. 前端 `POST /api/chat`，只发送 `characterId`、当前 `message`、该角色的历史记录 `history` 与 `stream: true`；
 2. 后端校验请求与角色 ID，清洗历史；
-3. 后端读取该角色的 `systemPrompt`，按 `[system, ...history, user]` 组装消息并调用模型；
-4. 后端校验回复非空，返回 `{ success: true, reply }`；
-5. 前端把回复写入该角色的对话记录并持久化到 `localStorage`。若回复返回时玩家已切换到其他角色，回复仍会正确归属到发起请求的角色。
+3. 后端读取该角色的 `systemPrompt`，按 `[system, ...history, user]` 组装消息，并以 `stream: true` 调用模型；
+4. 后端把模型推送的增量以 SSE `delta` 事件逐段转发给前端，前端实时追加到对话气泡中；生成结束后发送 `done` 事件；
+5. 前端把完整回复写入该角色的对话记录并持久化到 `localStorage`。若回复返回时玩家已切换到其他角色，回复仍会正确归属到发起请求的角色；
+6. 玩家点击「停止」或断开连接时，前端中止请求并保留已生成的部分回复（标记为「已停止」）；后端同步取消上游模型请求。
 
 ---
 
@@ -428,8 +459,10 @@ curl http://localhost:3001/api/characters
 
 **前端容错**
 
-- 输入框限制 2000 字，空白消息不会发送；发送中按钮禁用并拦截重复提交（含 Enter 与点击）；
-- 请求超时 60 秒；失败后展示可读的中文提示，可重试错误提供「重试」，不可重试错误不提供；
+- 输入框限制 2000 字，空白消息不会发送；发送中按钮切换为「停止」，并拦截重复提交（含 Enter 与点击）；
+- 流式回复实时逐段显示，生成中可通过「停止」按钮中止：已生成的部分会作为带「已停止」标记的回复保留；若尚未生成任何内容就停止，则记录为可重试的失败，点击「重试」可重新请求；
+- 前端通过 `fetch` + `ReadableStream` 读取 SSE，空闲超过 60 秒按超时处理；传输中断时保留已显示内容并提示重试；若后端返回普通 JSON（旧版兼容）则一次性显示完整回复；
+- 失败后展示可读的中文提示，可重试错误提供「重试」，不可重试错误不提供；
 - 模型返回空回复时提示「对方似乎走神了，没有说出话来。再试一次吧。」；
 - `localStorage` 不可用、数据损坏或写入失败时自动降级为内存会话，并在对话区显示提示，不会导致页面崩溃；
 - 立绘加载失败时自动切换到占位图 `/characters/placeholder.svg`。
@@ -450,7 +483,7 @@ curl http://localhost:3001/api/characters
 ## 数据与持久化
 
 - 状态管理使用 Pinia。对话状态按角色 ID 完全隔离：`conversations[id]` 分别保存消息列表、最近一条消息摘要、最近活跃时间、发送中状态、失败重试信息与输入草稿。
-- 持久化键为 `localStorage["echoes.conversations.v1"]`，每位角色最多保存最近 200 条消息；草稿、发送中状态不持久化。
+- 持久化键为 `localStorage["echoes.conversations.v1"]`，每位角色最多保存最近 200 条消息；草稿、发送中状态不持久化；被玩家「停止」而只生成了一部分的助手消息会保存 `stopped: true` 标记（仅对非问候的助手消息生效）。
 - 刷新页面后从 `localStorage` 恢复对话；如果上一次的玩家消息还没有收到回复（例如发送后立刻刷新），恢复后会将其标记为可重试的失败记录，点击「重试」即可继续，不会重复添加玩家消息。
 - 读取时会清洗数据：丢弃未知角色、非 `user`/`assistant` 角色与非法字段。
 - 「清空记录」会移除该角色的全部消息（包括初见问候），「新对话」会回到初见问候并清空上下文；两者都需要在确认弹窗中确认，且不会影响其他角色。
@@ -461,7 +494,7 @@ curl http://localhost:3001/api/characters
 ## 测试
 
 ```bash
-# 根目录：运行全部测试（后端 17 项 + 前端 62 项）
+# 根目录：运行全部测试（后端 29 项 + 前端 87 项）
 npm test
 
 # 只运行后端测试
@@ -474,8 +507,8 @@ npm run test:frontend
 npm run build
 ```
 
-- **后端测试**（`backend/test/api.test.js`，`node:test` + `supertest`）：通过依赖注入替换模型客户端，不访问真实模型服务。覆盖角色列表不泄露 System Prompt、聊天成功流程、历史清洗（丢弃 `system` 注入、合并连续同角色、截断、上限）、非法角色/空消息/超长消息/非法历史校验、限流、超时/鉴权/繁忙/空回复等模型错误映射、未预期异常不泄露密钥与堆栈、健康检查、CORS、404 与非法 JSON 等。
-- **前端测试**（`frontend/src/**/*.test.js`，Vitest）：覆盖消息解析与时间格式化、`localStorage` 读写与损坏数据降级、Axios 错误映射（429/5xx/超时/断网/未知错误）、Pinia 对话 store（角色隔离、同题分别发送时各自历史独立、重复提交拦截、失败重试不重复用户消息、不可重试错误、清空/新对话、刷新恢复、未回复消息恢复、200 条上限、存储失败降级、草稿隔离等）。前端测试通过 `vi.mock('@/api/chat')` 模拟接口，不访问真实模型服务。
+- **后端测试**（`backend/test/api.test.js`、`backend/test/streaming.test.js`，`node:test` + `supertest`）：通过依赖注入替换模型客户端，不访问真实模型服务。覆盖角色列表不泄露 System Prompt、聊天成功流程、历史清洗（丢弃 `system` 注入、合并连续同角色、截断、上限）、非法角色/空消息/超长消息/非法历史校验、限流、超时/鉴权/繁忙/空回复等模型错误映射、未预期异常不泄露密钥与堆栈、健康检查、CORS、404 与非法 JSON；以及流式输出：SSE `delta`/`done`/`error` 事件序列、流式请求的校验与限流仍返回 JSON、空回复与中途出错的安全错误事件、客户端断开时中止上游模型请求、`llmClient.streamReply` 的 `stream: true` 参数与空白保留、空闲超时、外部中止与错误分类等。
+- **前端测试**（`frontend/src/**/*.test.js`，Vitest）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta/done/error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、`localStorage` 读写与损坏数据降级、Axios 错误映射（429/5xx/超时/断网/未知错误）、Pinia 对话 store（角色隔离、同题分别发送时各自历史独立、重复提交拦截、失败重试不重复用户消息、不可重试错误、流式增量累积、停止生成与部分回复保留、清空/新对话、刷新恢复、未回复消息恢复、200 条上限、存储失败降级、草稿隔离等）。前端测试通过 `vi.mock('@/api/chat')` 模拟接口，不访问真实模型服务。
 
 ---
 
@@ -564,7 +597,7 @@ npm run build
 
 ## 已知说明
 
-- 回复采用非流式返回（等待模型生成完整回复后一次性显示），生成过程中显示打字动画；
+- 回复采用 SSE 流式返回：模型开启 `stream: true`，后端逐段转发模型接口推送的增量，前端实时逐段显示，支持随时停止生成并保留已生成内容；等待首段回复时显示「正在组织语言…」；
 - 限流为单进程内存实现，适用于单实例部署；多实例部署时应替换为共享存储（如 Redis）；
 - 对话记录仅保存在浏览器本地，服务端不保存任何用户对话内容；
 - 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示。

@@ -25,6 +25,7 @@ const ICONS = {
   'chevron-left': '<path d="M14.5 6 8.5 12l6 6"/>',
   'chevron-right': '<path d="M9.5 6l6 6-6 6"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
 };
 
 const markup = computed(() => ICONS[props.name] || '');

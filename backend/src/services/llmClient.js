@@ -21,6 +21,25 @@ function extractText(message) {
 }
 
 /**
+ * 提取流式分片的增量文本。
+ * 与 extractText 不同，这里不能对单个分片做 trim：分片之间可能恰好是空格或换行。
+ */
+function extractDeltaText(delta) {
+  const content = delta?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && part.type === 'text' && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+/**
  * 把 OpenAI SDK 或网络层抛出的异常归类为内部错误类型。
  * 只保留状态码与错误码，不保留可能包含敏感信息的原始报错文本。
  */
@@ -128,6 +147,87 @@ export function createLlmClient(config, { OpenAIImpl = OpenAI } = {}) {
         throw new ModelCallError('empty');
       }
       return text;
+    },
+
+    /**
+     * 以流式方式调用模型，按增量逐段产出文本。
+     * - 开启 stream: true，由模型接口直接推送增量，而非服务端自行切分。
+     * - 传入的 signal 被中止时，会同时中止上游请求并安静结束（不抛错）。
+     * - SDK 自带的 timeout 在收到响应头后即失效，因此这里额外维护逐分片空闲超时，
+     *   一旦上游长时间无新数据就中止流并归类为 timeout。
+     *
+     * @param {Array<{role: 'system'|'user'|'assistant', content: string}>} messages
+     * @param {{ signal?: AbortSignal }} [options]
+     * @returns {AsyncGenerator<string>}
+     */
+    async *streamReply(messages, { signal } = {}) {
+      if (!client) throw new ModelCallError('not_configured');
+      if (signal?.aborted) return;
+
+      let stream;
+      try {
+        stream = await client.chat.completions.create(
+          {
+            model: config.modelName,
+            messages,
+            temperature: config.modelTemperature,
+            max_tokens: config.modelMaxTokens,
+            stream: true,
+          },
+          signal ? { signal } : undefined,
+        );
+      } catch (error) {
+        if (signal?.aborted) return;
+        throw classifyModelError(error);
+      }
+
+      const configuredTimeout = Number(config.modelTimeoutMs);
+      const idleTimeoutMs = configuredTimeout > 0 ? configuredTimeout : 45000;
+      let idleTimer = null;
+      let timedOut = false;
+      let finishReason = null;
+      let received = '';
+
+      const armIdleTimer = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          timedOut = true;
+          stream?.controller?.abort?.();
+        }, idleTimeoutMs);
+        idleTimer.unref?.();
+      };
+
+      try {
+        armIdleTimer();
+        for await (const chunk of stream) {
+          if (signal?.aborted) return;
+          armIdleTimer();
+
+          const choice = chunk?.choices?.[0];
+          if (!choice) continue;
+          if (choice.finish_reason) finishReason = choice.finish_reason;
+
+          const delta = extractDeltaText(choice.delta);
+          if (!delta) continue;
+          received += delta;
+          yield delta;
+        }
+
+        if (signal?.aborted) return;
+        if (timedOut) throw new ModelCallError('timeout');
+        if (!received.trim()) {
+          if (finishReason === 'content_filter') {
+            throw new ModelCallError('content_filter');
+          }
+          throw new ModelCallError('empty');
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (timedOut) throw new ModelCallError('timeout');
+        throw classifyModelError(error);
+      } finally {
+        clearTimeout(idleTimer);
+      }
     },
   };
 }

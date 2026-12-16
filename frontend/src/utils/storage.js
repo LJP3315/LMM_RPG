@@ -28,6 +28,9 @@ function sanitizeMessage(raw) {
     content: content.slice(0, MAX_STORED_CONTENT_LENGTH),
     createdAt: Number.isFinite(raw.createdAt) && raw.createdAt > 0 ? raw.createdAt : Date.now(),
     ...(role === 'assistant' && raw.isGreeting === true ? { isGreeting: true } : {}),
+    ...(role === 'assistant' && raw.isGreeting !== true && raw.stopped === true
+      ? { stopped: true }
+      : {}),
   };
 }
 

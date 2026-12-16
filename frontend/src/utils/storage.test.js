@@ -166,6 +166,33 @@ describe('loadStoredConversations / saveStoredConversations', () => {
     expect(loaded.data.zhixia.lastActiveTime).toBe(null);
   });
 
+  it('keeps the stopped flag only on non-greeting assistant messages', () => {
+    memory.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        conversations: {
+          zhixia: {
+            messages: [
+              { id: 'g', role: 'assistant', content: '你好呀', createdAt: 500, isGreeting: true, stopped: true },
+              { id: 'a1', role: 'assistant', content: '说到一半', createdAt: 600, stopped: true },
+              { id: 'a2', role: 'assistant', content: '正常回复', createdAt: 700 },
+              { id: 'u1', role: 'user', content: '我停下了', createdAt: 800, stopped: true },
+            ],
+          },
+        },
+      }),
+    );
+
+    const loaded = loadStoredConversations();
+    expect(loaded.ok).toBe(true);
+    const byId = Object.fromEntries(loaded.data.zhixia.messages.map((message) => [message.id, message]));
+    expect(byId.g).not.toHaveProperty('stopped');
+    expect(byId.a1.stopped).toBe(true);
+    expect(byId.a2).not.toHaveProperty('stopped');
+    expect(byId.u1).not.toHaveProperty('stopped');
+  });
+
   it('returns false from save when storage quota is exceeded', () => {
     useStorage({
       getItem: () => null,

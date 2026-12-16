@@ -37,7 +37,7 @@ export function createApp({ config = loadConfig(), llmClient, chatService, logge
         return callback(null, false);
       },
       methods: ['GET', 'POST', 'OPTIONS'],
-      allowedHeaders: ['Content-Type'],
+      allowedHeaders: ['Content-Type', 'Accept'],
       maxAge: 600,
     }),
   );
@@ -54,6 +54,7 @@ export function createApp({ config = loadConfig(), llmClient, chatService, logge
         windowMs: config.rateLimitWindowMs,
         max: config.rateLimitMaxRequests,
       }),
+      logger,
     }),
   );
 

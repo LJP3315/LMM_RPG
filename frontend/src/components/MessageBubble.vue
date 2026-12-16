@@ -7,6 +7,7 @@ import { formatDateTime, formatTime, parseMessageContent } from '@/utils/message
 const props = defineProps({
   message: { type: Object, required: true },
   character: { type: Object, required: true },
+  streaming: { type: Boolean, default: false },
 });
 
 const isUser = computed(() => props.message.role === 'user');
@@ -16,7 +17,10 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
 </script>
 
 <template>
-  <article class="msg" :class="isUser ? 'msg--user' : 'msg--assistant'">
+  <article
+    class="msg"
+    :class="[isUser ? 'msg--user' : 'msg--assistant', { 'is-streaming': streaming }]"
+  >
     <div v-if="!isUser" class="msg__avatar" aria-hidden="true">
       <img
         :src="character.avatar || PLACEHOLDER_AVATAR"
@@ -28,15 +32,17 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
     <div class="msg__main">
       <div class="msg__meta">
         <span v-if="message.isGreeting && !isUser" class="msg__badge">初见</span>
+        <span v-if="message.stopped && !isUser" class="msg__badge msg__badge--muted">已停止</span>
         <span class="msg__name">{{ isUser ? '你' : character.name }}</span>
         <time class="msg__time" :datetime="dateTime">{{ timeLabel }}</time>
       </div>
-      <div class="msg__bubble">
+      <div class="msg__bubble" :aria-busy="streaming ? 'true' : undefined">
         <template v-for="(segment, index) in segments" :key="index">
           <br v-if="segment.type === 'break'" />
           <span v-else-if="segment.type === 'action'" class="msg__action">{{ segment.text }}</span>
           <span v-else class="msg__text">{{ segment.text }}</span>
         </template>
+        <span v-if="streaming" class="msg__caret" aria-hidden="true"></span>
       </div>
     </div>
   </article>
@@ -118,6 +124,12 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
   border: 1px solid rgba(var(--accent-rgb), 0.34);
 }
 
+.msg__badge--muted {
+  color: var(--ink-faint);
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
 .msg__time {
   font-variant-numeric: tabular-nums;
 }
@@ -163,6 +175,36 @@ const dateTime = computed(() => formatDateTime(props.message.createdAt));
 .msg--user .msg__action {
   color: var(--bubble-text);
   opacity: 0.66;
+}
+
+/* 流式生成中的闪烁光标 */
+.msg__caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.16em;
+  border-radius: 1px;
+  background: var(--accent-strong);
+  animation: msg-caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes msg-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg__caret {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 @keyframes msg-in {

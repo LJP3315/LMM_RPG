@@ -10,7 +10,7 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['update:draft', 'send']);
+const emit = defineEmits(['update:draft', 'send', 'stop']);
 
 const MAX_TEXTAREA_HEIGHT = 148;
 
@@ -72,6 +72,11 @@ function submit() {
   nextTick(resize);
 }
 
+function stop() {
+  if (!props.pending) return;
+  emit('stop');
+}
+
 watch(
   () => props.draft,
   () => nextTick(resize),
@@ -114,15 +119,26 @@ defineExpose({ focus });
         @compositionend="onCompositionEnd"
       ></textarea>
       <button
+        v-if="pending"
+        type="button"
+        class="composer__send composer__stop"
+        aria-label="停止生成"
+        title="停止生成"
+        @click="stop"
+      >
+        <AppIcon name="stop" :size="15" />
+        <span class="composer__send-text">停止</span>
+      </button>
+      <button
+        v-else
         type="button"
         class="composer__send"
         :disabled="!canSend"
-        :aria-label="pending ? '正在等待回应' : '发送消息'"
+        aria-label="发送消息"
         @click="submit"
       >
-        <span v-if="pending" class="composer__spinner" aria-hidden="true"></span>
-        <AppIcon v-else name="send" :size="17" />
-        <span class="composer__send-text">{{ pending ? '回应中' : '发送' }}</span>
+        <AppIcon name="send" :size="17" />
+        <span class="composer__send-text">发送</span>
       </button>
     </div>
     <div class="composer__foot">
@@ -237,13 +253,18 @@ defineExpose({ focus });
   white-space: nowrap;
 }
 
-.composer__spinner {
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  border: 2px solid currentColor;
-  border-top-color: transparent;
-  animation: composer-spin 0.8s linear infinite;
+.composer__stop {
+  background: rgba(255, 255, 255, 0.09);
+  color: #f4eefc;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: none;
+}
+
+.composer__stop:hover:not(:disabled) {
+  background: rgba(255, 140, 120, 0.2);
+  border-color: rgba(255, 160, 140, 0.45);
+  color: #ffe3da;
+  filter: none;
 }
 
 .composer__foot {
@@ -282,12 +303,6 @@ defineExpose({ focus });
 
 .composer__count.is-warn {
   color: #ffb4a8;
-}
-
-@keyframes composer-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 640px) {

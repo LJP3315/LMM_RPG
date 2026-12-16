@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { sendChatMessage } from '@/api/chat';
+import { streamChatMessage } from '@/api/chat';
 import { ApiError } from '@/api/http';
 import {
   MAX_MESSAGE_LENGTH,
@@ -10,7 +10,7 @@ import {
 } from '@/config/constants';
 import { buildHistory, hasConversation, useChatStore } from '@/stores/chat';
 
-vi.mock('@/api/chat', () => ({ sendChatMessage: vi.fn() }));
+vi.mock('@/api/chat', () => ({ streamChatMessage: vi.fn() }));
 
 const CHARACTERS = [
   { id: 'zhixia', name: '林知夏', greeting: '知夏的问候' },
@@ -67,7 +67,7 @@ function reloadStore() {
 beforeEach(() => {
   memory = createMemoryStorage();
   useStorage(memory);
-  sendChatMessage.mockReset();
+  streamChatMessage.mockReset();
 });
 
 afterEach(() => {
@@ -106,7 +106,7 @@ describe('hydrate', () => {
 
   it('does not re-initialise once the same roster has been hydrated', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('你好呀');
+    streamChatMessage.mockResolvedValueOnce('你好呀');
     await store.send('zhixia', '你好');
 
     store.hydrate(CHARACTERS);
@@ -125,16 +125,18 @@ describe('hydrate', () => {
 describe('send', () => {
   it('stores the user message, calls the API with the right payload and appends the reply', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('辛苦啦，先歇一会儿吧。');
+    streamChatMessage.mockResolvedValueOnce('辛苦啦，先歇一会儿吧。');
 
     const accepted = await store.send('zhixia', '  今天好累  ');
 
     expect(accepted).toBe(true);
-    expect(sendChatMessage).toHaveBeenCalledTimes(1);
-    expect(sendChatMessage).toHaveBeenCalledWith({
+    expect(streamChatMessage).toHaveBeenCalledTimes(1);
+    expect(streamChatMessage).toHaveBeenCalledWith({
       characterId: 'zhixia',
       message: '今天好累',
       history: [],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
 
     const slot = store.slotOf('zhixia');
@@ -156,20 +158,24 @@ describe('send', () => {
 
   it('keeps histories isolated when the same question is sent to different characters', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('知夏的回答').mockResolvedValueOnce('白夜的回复');
+    streamChatMessage.mockResolvedValueOnce('知夏的回答').mockResolvedValueOnce('白夜的回复');
 
     await store.send('zhixia', '同一句话');
     await store.send('baiye', '同一句话');
 
-    expect(sendChatMessage).toHaveBeenNthCalledWith(1, {
+    expect(streamChatMessage).toHaveBeenNthCalledWith(1, {
       characterId: 'zhixia',
       message: '同一句话',
       history: [],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
-    expect(sendChatMessage).toHaveBeenNthCalledWith(2, {
+    expect(streamChatMessage).toHaveBeenNthCalledWith(2, {
       characterId: 'baiye',
       message: '同一句话',
       history: [],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
 
     expect(store.slotOf('zhixia').messages.map((message) => message.content)).toEqual([
@@ -187,38 +193,40 @@ describe('send', () => {
 
   it('sends prior turns as history but never the greeting', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('第一次回复').mockResolvedValueOnce('第二次回复');
+    streamChatMessage.mockResolvedValueOnce('第一次回复').mockResolvedValueOnce('第二次回复');
 
     await store.send('zhixia', '第一个问题');
     await store.send('zhixia', '第二个问题');
 
-    expect(sendChatMessage).toHaveBeenNthCalledWith(2, {
+    expect(streamChatMessage).toHaveBeenNthCalledWith(2, {
       characterId: 'zhixia',
       message: '第二个问题',
       history: [
         { role: 'user', content: '第一个问题' },
         { role: 'assistant', content: '第一次回复' },
       ],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
   });
 
   it('blocks duplicate submissions while a reply is pending', async () => {
     const store = setupStore();
     const pendingReply = deferred();
-    sendChatMessage.mockReturnValueOnce(pendingReply.promise);
+    streamChatMessage.mockReturnValueOnce(pendingReply.promise);
 
     const first = store.send('zhixia', '第一条');
     expect(store.slotOf('zhixia').pending).toBe(true);
 
     await expect(store.send('zhixia', '第二条')).resolves.toBe(false);
-    expect(sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(streamChatMessage).toHaveBeenCalledTimes(1);
 
     // 其他角色不受影响，可以同时进行自己的对话
     const otherReply = deferred();
-    sendChatMessage.mockReturnValueOnce(otherReply.promise);
+    streamChatMessage.mockReturnValueOnce(otherReply.promise);
     const other = store.send('baiye', '白夜你好');
     expect(store.slotOf('baiye').pending).toBe(true);
-    expect(sendChatMessage).toHaveBeenCalledTimes(2);
+    expect(streamChatMessage).toHaveBeenCalledTimes(2);
 
     otherReply.resolve('白夜收到');
     await other;
@@ -246,14 +254,14 @@ describe('send', () => {
     }
     await expect(store.send('unknown', '你好')).resolves.toBe(false);
 
-    expect(sendChatMessage).not.toHaveBeenCalled();
+    expect(streamChatMessage).not.toHaveBeenCalled();
     expect(store.slotOf('zhixia').messages).toHaveLength(1);
     expect(store.slotOf('zhixia').pending).toBe(false);
   });
 
   it('accepts a message at exactly the maximum length', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('收到');
+    streamChatMessage.mockResolvedValueOnce('收到');
     const text = 'a'.repeat(MAX_MESSAGE_LENGTH);
 
     await expect(store.send('zhixia', text)).resolves.toBe(true);
@@ -264,7 +272,7 @@ describe('send', () => {
 describe('failures and retry', () => {
   it('records a retryable failure and retries without duplicating the user bubble', async () => {
     const store = setupStore();
-    sendChatMessage.mockRejectedValueOnce(
+    streamChatMessage.mockRejectedValueOnce(
       new ApiError('服务暂时不可用，请稍后再试。', {
         code: 'SERVICE_UNAVAILABLE',
         status: 503,
@@ -288,14 +296,16 @@ describe('failures and retry', () => {
     const persisted = JSON.parse(memory.getItem(STORAGE_KEY));
     expect(persisted.conversations.zhixia.messages).toHaveLength(2);
 
-    sendChatMessage.mockResolvedValueOnce('刚刚没连上，现在我在。');
+    streamChatMessage.mockResolvedValueOnce('刚刚没连上，现在我在。');
     await expect(store.retry('zhixia')).resolves.toBe(true);
 
-    expect(sendChatMessage).toHaveBeenCalledTimes(2);
-    expect(sendChatMessage).toHaveBeenNthCalledWith(2, {
+    expect(streamChatMessage).toHaveBeenCalledTimes(2);
+    expect(streamChatMessage).toHaveBeenNthCalledWith(2, {
       characterId: 'zhixia',
       message: '你好',
       history: [],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
     expect(slot.messages.map((message) => message.role)).toEqual(['assistant', 'user', 'assistant']);
     expect(slot.messages[2].content).toBe('刚刚没连上，现在我在。');
@@ -306,7 +316,7 @@ describe('failures and retry', () => {
 
   it('keeps the failure available when the retry also fails', async () => {
     const store = setupStore();
-    sendChatMessage.mockRejectedValueOnce(
+    streamChatMessage.mockRejectedValueOnce(
       new ApiError('连接不上服务，请确认后端已启动、网络正常。', {
         code: 'NETWORK_ERROR',
         retryable: true,
@@ -314,7 +324,7 @@ describe('failures and retry', () => {
     );
     await store.send('zhixia', '在吗');
 
-    sendChatMessage.mockRejectedValueOnce(
+    streamChatMessage.mockRejectedValueOnce(
       new ApiError('等待回应的时间有点久，请稍后重试。', { code: 'CLIENT_TIMEOUT', retryable: true }),
     );
     await expect(store.retry('zhixia')).resolves.toBe(true);
@@ -330,7 +340,7 @@ describe('failures and retry', () => {
 
   it('does not retry non-retryable failures', async () => {
     const store = setupStore();
-    sendChatMessage.mockRejectedValueOnce(
+    streamChatMessage.mockRejectedValueOnce(
       new ApiError('内容有点长，先精简一下再发吧。', {
         code: 'CONTEXT_TOO_LONG',
         status: 400,
@@ -344,16 +354,16 @@ describe('failures and retry', () => {
     expect(slot.failed).toMatchObject({ retryable: false, error: '内容有点长，先精简一下再发吧。' });
 
     await expect(store.retry('zhixia')).resolves.toBe(false);
-    expect(sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(streamChatMessage).toHaveBeenCalledTimes(1);
     expect(slot.messages).toHaveLength(2);
   });
 
   it('clears the failure when the user sends a new message', async () => {
     const store = setupStore();
-    sendChatMessage.mockRejectedValueOnce(new ApiError('服务暂时不可用，请稍后再试。', { retryable: true }));
+    streamChatMessage.mockRejectedValueOnce(new ApiError('服务暂时不可用，请稍后再试。', { retryable: true }));
     await store.send('zhixia', '第一条');
 
-    sendChatMessage.mockResolvedValueOnce('第二条的回复');
+    streamChatMessage.mockResolvedValueOnce('第二条的回复');
     await store.send('zhixia', '第二条');
 
     const slot = store.slotOf('zhixia');
@@ -364,10 +374,12 @@ describe('failures and retry', () => {
       'user',
       'assistant',
     ]);
-    expect(sendChatMessage).toHaveBeenNthCalledWith(2, {
+    expect(streamChatMessage).toHaveBeenNthCalledWith(2, {
       characterId: 'zhixia',
       message: '第二条',
       history: [{ role: 'user', content: '第一条' }],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
   });
 
@@ -375,14 +387,14 @@ describe('failures and retry', () => {
     const store = setupStore();
     await expect(store.retry('zhixia')).resolves.toBe(false);
     await expect(store.retry('unknown')).resolves.toBe(false);
-    expect(sendChatMessage).not.toHaveBeenCalled();
+    expect(streamChatMessage).not.toHaveBeenCalled();
   });
 });
 
 describe('clear and startNew', () => {
   it('clears one character without touching the others, and the cleared state survives a reload', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
+    streamChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
     await store.send('zhixia', '知夏你好');
     await store.send('baiye', '白夜你好');
 
@@ -408,7 +420,7 @@ describe('clear and startNew', () => {
 
   it('startNew resets one character to its greeting while the others stay intact', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
+    streamChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
     await store.send('zhixia', '知夏你好');
     await store.send('baiye', '白夜你好');
 
@@ -438,7 +450,7 @@ describe('clear and startNew', () => {
   it('refuses to clear or restart while a reply is pending, and ignores unknown characters', async () => {
     const store = setupStore();
     const pendingReply = deferred();
-    sendChatMessage.mockReturnValueOnce(pendingReply.promise);
+    streamChatMessage.mockReturnValueOnce(pendingReply.promise);
 
     const sendPromise = store.send('zhixia', '在吗');
     expect(store.slotOf('zhixia').pending).toBe(true);
@@ -459,7 +471,7 @@ describe('clear and startNew', () => {
 describe('persistence and reload', () => {
   it('restores every character conversation after a reload', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
+    streamChatMessage.mockResolvedValueOnce('知夏回复').mockResolvedValueOnce('白夜回复');
     await store.send('zhixia', '知夏你好');
     await store.send('baiye', '白夜你好');
     const zhixiaBefore = store.slotOf('zhixia');
@@ -517,13 +529,15 @@ describe('persistence and reload', () => {
     });
     expect(slot.failed.error).toContain('没有收到');
 
-    sendChatMessage.mockResolvedValueOnce('补上的回复');
+    streamChatMessage.mockResolvedValueOnce('补上的回复');
     await expect(store.retry('zhixia')).resolves.toBe(true);
 
-    expect(sendChatMessage).toHaveBeenCalledWith({
+    expect(streamChatMessage).toHaveBeenCalledWith({
       characterId: 'zhixia',
       message: '没发出去的问题',
       history: [],
+      signal: expect.any(AbortSignal),
+      onDelta: expect.any(Function),
     });
     expect(slot.messages.map((message) => message.role)).toEqual(['assistant', 'user', 'assistant']);
     expect(slot.failed).toBe(null);
@@ -568,7 +582,7 @@ describe('persistence and reload', () => {
 
   it('keeps only the latest stored messages when the history grows beyond the cap', async () => {
     const store = setupStore();
-    sendChatMessage.mockResolvedValue('收到');
+    streamChatMessage.mockResolvedValue('收到');
     for (let index = 0; index < 102; index += 1) {
       await store.send('zhixia', `第 ${index} 条`);
     }
@@ -594,7 +608,7 @@ describe('storage failures', () => {
     const store = setupStore();
     expect(store.storageWarning).toBe('');
 
-    sendChatMessage.mockResolvedValueOnce('好');
+    streamChatMessage.mockResolvedValueOnce('好');
     await store.send('zhixia', '你好');
 
     expect(store.storageWarning).toBe(STORAGE_WARNING);
@@ -638,7 +652,7 @@ describe('drafts', () => {
     expect(store.slotOf('zhixia').draft).toHaveLength(MAX_MESSAGE_LENGTH);
     expect(store.slotOf('baiye').draft).toBe('白夜的草稿');
 
-    sendChatMessage.mockResolvedValueOnce('好');
+    streamChatMessage.mockResolvedValueOnce('好');
     await store.send('zhixia', '发出');
 
     expect(store.slotOf('zhixia').draft).toBe('');
@@ -654,6 +668,121 @@ describe('drafts', () => {
     store.setDraft('unknown', 'x');
     store.setDraft('zhixia', 123);
     expect(store.slotOf('zhixia').draft).toBe('');
+  });
+});
+
+describe('streaming and stop', () => {
+  it('accumulates streamed deltas into streamingText and replaces them with the final reply', async () => {
+    const store = setupStore();
+    streamChatMessage.mockImplementationOnce(async ({ onDelta }) => {
+      onDelta('嗯……');
+      onDelta('我觉得');
+      expect(store.slotOf('zhixia').streamingText).toBe('嗯……我觉得');
+      onDelta('还好。');
+      return '嗯……我觉得还好。';
+    });
+
+    await store.send('zhixia', '你还好吗');
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.pending).toBe(false);
+    expect(slot.streamingText).toBe('');
+    expect(slot.messages[2]).toMatchObject({ role: 'assistant', content: '嗯……我觉得还好。' });
+    expect(slot.messages[2].stopped).toBeUndefined();
+    expect(slot.failed).toBe(null);
+  });
+
+  it('stop() aborts the request and keeps the partial reply as a stopped message', async () => {
+    const store = setupStore();
+    const pending = deferred();
+    let captured;
+    streamChatMessage.mockImplementationOnce(({ signal, onDelta }) => {
+      captured = { signal, onDelta };
+      onDelta('说到一半');
+      return pending.promise;
+    });
+
+    const sendPromise = store.send('zhixia', '继续');
+    expect(store.slotOf('zhixia').pending).toBe(true);
+    expect(store.slotOf('zhixia').streamingText).toBe('说到一半');
+
+    expect(store.stop('zhixia')).toBe(true);
+    expect(captured.signal.aborted).toBe(true);
+    pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await sendPromise;
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.pending).toBe(false);
+    expect(slot.streamingText).toBe('');
+    expect(slot.failed).toBe(null);
+    expect(slot.messages).toHaveLength(3);
+    expect(slot.messages[2]).toMatchObject({
+      role: 'assistant',
+      content: '说到一半',
+      stopped: true,
+    });
+    expect(slot.lastMessage).toBe('说到一半');
+    expect(store.stop('zhixia')).toBe(false);
+
+    const persisted = JSON.parse(memory.getItem(STORAGE_KEY));
+    expect(persisted.conversations.zhixia.messages[2].stopped).toBe(true);
+
+    const reloaded = reloadStore();
+    expect(reloaded.slotOf('zhixia').messages[2].stopped).toBe(true);
+  });
+
+  it('stop() before any token restores a retryable failure instead of an empty bubble', async () => {
+    const store = setupStore();
+    const pending = deferred();
+    let signal;
+    streamChatMessage.mockImplementationOnce((options) => {
+      signal = options.signal;
+      return pending.promise;
+    });
+
+    const sendPromise = store.send('zhixia', '在吗');
+    expect(store.stop('zhixia')).toBe(true);
+    expect(signal.aborted).toBe(true);
+    pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await sendPromise;
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.messages).toHaveLength(2);
+    expect(slot.failed).toMatchObject({
+      message: '在吗',
+      history: [],
+      retryable: true,
+      stopped: true,
+    });
+    expect(slot.failed.error).toContain('已停止生成');
+
+    streamChatMessage.mockResolvedValueOnce('重新回应');
+    await expect(store.retry('zhixia')).resolves.toBe(true);
+    expect(slot.messages[2]).toMatchObject({ role: 'assistant', content: '重新回应' });
+    expect(slot.failed).toBe(null);
+  });
+
+  it('clears streaming text and records a failure when the stream errors midway', async () => {
+    const store = setupStore();
+    streamChatMessage.mockImplementationOnce(async ({ onDelta }) => {
+      onDelta('说到');
+      throw new ApiError('回应在传输中断开了，请再试一次。', {
+        code: 'STREAM_INTERRUPTED',
+        retryable: true,
+      });
+    });
+
+    await store.send('zhixia', '你好');
+
+    const slot = store.slotOf('zhixia');
+    expect(slot.pending).toBe(false);
+    expect(slot.streamingText).toBe('');
+    expect(slot.messages).toHaveLength(2);
+    expect(slot.failed).toMatchObject({
+      message: '你好',
+      error: '回应在传输中断开了，请再试一次。',
+      retryable: true,
+    });
   });
 });
 

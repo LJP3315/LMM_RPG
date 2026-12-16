@@ -1,7 +1,24 @@
-import { ApiError, request } from '@/api/http';
+import { ApiError, request, toApiError } from '@/api/http';
+import { createSseParser } from '@/api/sse';
+import { FALLBACK_ERROR_MESSAGE, REQUEST_TIMEOUT_MS } from '@/config/constants';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
+
+function timeoutError() {
+  return new ApiError('等待回应的时间有点久，请稍后重试。', {
+    code: 'CLIENT_TIMEOUT',
+    retryable: true,
+  });
+}
+
+function abortError() {
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
 
 /**
- * 请求后端与指定角色对话。
+ * 请求后端与指定角色对话（非流式，保留给普通 JSON 请求使用）。
  * @param {{ characterId: string, message: string, history: Array<{role: 'user'|'assistant', content: string}> }} payload
  * @returns {Promise<string>} 角色回复文本
  */
@@ -25,4 +42,210 @@ export async function sendChatMessage({ characterId, message, history = [] }) {
     });
   }
   return payload.reply.trim();
+}
+
+/**
+ * 以流式方式请求后端对话：使用 fetch + ReadableStream 读取 SSE，
+ * 每收到一段模型增量就通过 onDelta 回调交给界面，实现真实的逐段显示。
+ *
+ * - 传入的 signal 被中止时，会取消 fetch 连接（后端随之取消上游模型请求），
+ *   并以 name === 'AbortError' 的错误结束。
+ * - 长时间收不到任何数据时按空闲超时处理，抛出 CLIENT_TIMEOUT。
+ * - 后端不支持流式而返回普通 JSON 时，退化为一次性回调 onDelta。
+ *
+ * @param {{
+ *   characterId: string,
+ *   message: string,
+ *   history?: Array<{role: 'user'|'assistant', content: string}>,
+ *   signal?: AbortSignal,
+ *   onDelta?: (text: string) => void,
+ * }} params
+ * @returns {Promise<string>} 完整回复文本
+ */
+export async function streamChatMessage({
+  characterId,
+  message,
+  history = [],
+  signal,
+  onDelta,
+}) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let idleTimer = null;
+
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const resetIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+  };
+
+  const emitDelta = (text) => {
+    if (typeof onDelta === 'function' && typeof text === 'string' && text) onDelta(text);
+  };
+
+  let reader = null;
+  let finished = false;
+
+  try {
+    resetIdleTimer();
+
+    let response;
+    try {
+      response = await fetch(`${API_BASE_URL}/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ characterId, message, history, stream: true }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (timedOut) throw timeoutError();
+      if (controller.signal.aborted || error?.name === 'AbortError') throw abortError();
+      throw new ApiError('连接不上服务，请确认后端已启动、网络正常。', {
+        code: 'NETWORK_ERROR',
+        retryable: true,
+      });
+    }
+
+    resetIdleTimer();
+
+    if (!response.ok) {
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      throw toApiError({ response: { status: response.status, data } });
+    }
+
+    const contentType = response.headers?.get?.('content-type') || '';
+    if (!contentType.includes('text/event-stream')) {
+      // 兼容旧后端：返回普通 JSON 时一次性显示完整回复
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (!payload || payload.success !== true) {
+        throw new ApiError('回应没能送达，请稍后再试一次。', {
+          code: 'INVALID_RESPONSE',
+          retryable: true,
+        });
+      }
+      if (typeof payload.reply !== 'string' || !payload.reply.trim()) {
+        throw new ApiError('对方似乎走神了，没有说出话来。再试一次吧。', {
+          code: 'EMPTY_REPLY',
+          retryable: true,
+        });
+      }
+      const reply = payload.reply.trim();
+      emitDelta(reply);
+      finished = true;
+      return reply;
+    }
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      throw new ApiError('当前浏览器不支持流式输出，请更换浏览器后再试。', {
+        code: 'STREAM_UNSUPPORTED',
+        retryable: false,
+      });
+    }
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let finalReply = null;
+    let streamError = null;
+
+    const parser = createSseParser(({ event, data }) => {
+      let payload;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (!payload || typeof payload !== 'object') return;
+
+      if (event === 'delta') {
+        if (typeof payload.text === 'string') emitDelta(payload.text);
+      } else if (event === 'done') {
+        finalReply = typeof payload.reply === 'string' ? payload.reply.trim() : '';
+      } else if (event === 'error') {
+        const info = payload.error && typeof payload.error === 'object' ? payload.error : {};
+        streamError = new ApiError(
+          typeof info.message === 'string' && info.message.trim()
+            ? info.message
+            : FALLBACK_ERROR_MESSAGE,
+          {
+            code: typeof info.code === 'string' ? info.code : 'STREAM_ERROR',
+            status: 0,
+            retryable: info.retryable !== false,
+          },
+        );
+      }
+    });
+
+    try {
+      while (true) {
+        resetIdleTimer();
+        const { value, done } = await reader.read();
+        if (done) break;
+        resetIdleTimer();
+        parser.push(decoder.decode(value, { stream: true }));
+        if (streamError || finalReply !== null) break;
+      }
+      parser.push(decoder.decode());
+      parser.end();
+    } catch (error) {
+      if (timedOut) throw timeoutError();
+      if (controller.signal.aborted || error?.name === 'AbortError') throw abortError();
+      throw new ApiError('回应在传输中断开了，请再试一次。', {
+        code: 'STREAM_INTERRUPTED',
+        retryable: true,
+      });
+    }
+
+    if (timedOut) throw timeoutError();
+    if (controller.signal.aborted) throw abortError();
+    if (streamError) throw streamError;
+    if (typeof finalReply !== 'string' || !finalReply) {
+      throw new ApiError('回应在传输中断开了，请再试一次。', {
+        code: 'STREAM_INTERRUPTED',
+        retryable: true,
+      });
+    }
+    finished = true;
+    return finalReply;
+
+  } finally {
+    clearTimeout(idleTimer);
+    if (signal && typeof signal.removeEventListener === 'function') {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+    if (reader) {
+      if (!finished) {
+        try {
+          await reader.cancel();
+        } catch {
+          // 连接已断开时取消失败可忽略
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // 忽略释放锁失败
+      }
+    }
+  }
 }

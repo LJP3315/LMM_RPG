@@ -67,17 +67,43 @@ const MODEL_ERROR_RESPONSES = Object.freeze({
 });
 
 export function createChatService({ llmClient, logger = console }) {
+  /**
+   * 组装 System Prompt + 已清洗的历史 + 当前消息。
+   * System Prompt 始终来自服务端角色配置，绝不采用客户端传入的任何 system 内容。
+   */
+  function buildMessages({ character, message, history }) {
+    return [
+      { role: 'system', content: character.systemPrompt },
+      ...history,
+      { role: 'user', content: message },
+    ];
+  }
+
+  /**
+   * 把模型调用异常转换为对外 AppError，并记录不含敏感信息的分类日志。
+   */
+  function toAppError(error, character) {
+    const modelError =
+      error instanceof ModelCallError ? error : new ModelCallError('unknown', { cause: error });
+    const mapped = MODEL_ERROR_RESPONSES[modelError.kind] ?? MODEL_ERROR_RESPONSES.unknown;
+
+    // 只记录分类与上游状态码，不记录原始报错文本，避免任何凭证意外落日志
+    logger.error?.('[chat] model call failed', {
+      kind: modelError.kind,
+      upstreamStatus: modelError.upstreamStatus ?? null,
+      upstreamCode: modelError.upstreamCode ?? null,
+      characterId: character.id,
+    });
+
+    return new AppError({ ...mapped, cause: modelError, logDetail: modelError.kind });
+  }
+
   return {
     /**
-     * 组装 System Prompt + 已清洗的历史 + 当前消息，调用模型并返回回复文本。
-     * System Prompt 始终来自服务端角色配置，绝不采用客户端传入的任何 system 内容。
+     * 组装消息，调用模型并返回完整回复文本（非流式，保留给普通 JSON 请求使用）。
      */
     async generateReply({ character, message, history }) {
-      const messages = [
-        { role: 'system', content: character.systemPrompt },
-        ...history,
-        { role: 'user', content: message },
-      ];
+      const messages = buildMessages({ character, message, history });
 
       try {
         const reply = await llmClient.generateReply(messages);
@@ -85,19 +111,33 @@ export function createChatService({ llmClient, logger = console }) {
         if (!cleaned) throw new ModelCallError('empty');
         return cleaned;
       } catch (error) {
-        const modelError =
-          error instanceof ModelCallError ? error : new ModelCallError('unknown', { cause: error });
-        const mapped = MODEL_ERROR_RESPONSES[modelError.kind] ?? MODEL_ERROR_RESPONSES.unknown;
+        throw toAppError(error, character);
+      }
+    },
 
-        // 只记录分类与上游状态码，不记录原始报错文本，避免任何凭证意外落日志
-        logger.error?.('[chat] model call failed', {
-          kind: modelError.kind,
-          upstreamStatus: modelError.upstreamStatus ?? null,
-          upstreamCode: modelError.upstreamCode ?? null,
-          characterId: character.id,
-        });
+    /**
+     * 流式版本：把模型推送的增量文本逐段产出。
+     * 当 signal 被中止时安静结束（不抛错、不记录失败日志）。
+     *
+     * @param {{ character: object, message: string, history: Array<object>, signal?: AbortSignal }} params
+     * @returns {AsyncGenerator<string>}
+     */
+    async *streamReply({ character, message, history, signal }) {
+      const messages = buildMessages({ character, message, history });
+      let raw = '';
 
-        throw new AppError({ ...mapped, cause: modelError, logDetail: modelError.kind });
+      try {
+        for await (const delta of llmClient.streamReply(messages, { signal })) {
+          if (signal?.aborted) return;
+          if (typeof delta !== 'string' || !delta) continue;
+          raw += delta;
+          yield delta;
+        }
+        if (signal?.aborted) return;
+        if (!raw.trim()) throw new ModelCallError('empty');
+      } catch (error) {
+        if (signal?.aborted) return;
+        throw toAppError(error, character);
       }
     },
   };

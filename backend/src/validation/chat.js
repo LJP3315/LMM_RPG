@@ -103,5 +103,6 @@ export function validateChatRequest(body) {
     character,
     message: trimmedMessage,
     history: sanitizeHistory(Array.isArray(history) ? history : []),
+    stream: body.stream === true,
   };
 }
