@@ -1,4 +1,5 @@
 <script setup>
+import AppIcon from '@/components/AppIcon.vue';
 import AppLogo from '@/components/AppLogo.vue';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { PLACEHOLDER_AVATAR } from '@/config/constants';
@@ -10,7 +11,7 @@ const props = defineProps({
   activeId: { type: String, default: '' },
 });
 
-const emit = defineEmits(['select']);
+const emit = defineEmits(['select', 'archive']);
 
 function traitLineOf(character) {
   return coreTraitsOf(character).join(' · ');
@@ -27,6 +28,16 @@ function onSelect(characterId) {
     <div class="char-sidebar__brand">
       <AppLogo />
       <p class="char-sidebar__vol">Vol. 01 · 三段相遇</p>
+      <button
+        type="button"
+        class="char-sidebar__archive"
+        aria-label="故事档案"
+        title="故事档案"
+        @click="emit('archive')"
+      >
+        <AppIcon name="archive" :size="15" />
+        <span>故事档案</span>
+      </button>
     </div>
 
     <nav class="char-sidebar__nav" aria-label="选择同行者">
@@ -64,7 +75,7 @@ function onSelect(characterId) {
       </ul>
     </nav>
 
-    <p class="char-sidebar__note">对话记录仅保存在当前浏览器</p>
+    <p class="char-sidebar__note">对话与存档仅当前浏览器可访问，清除浏览器数据后将无法找回</p>
   </aside>
 </template>
 
@@ -96,6 +107,37 @@ function onSelect(characterId) {
   letter-spacing: 0.22em;
   color: var(--ink-faint);
   white-space: nowrap;
+}
+
+.char-sidebar__archive {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  align-self: flex-start;
+  height: 36px;
+  margin-top: 16px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition:
+    background 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s var(--ease-out);
+}
+
+.char-sidebar__archive:hover {
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: rgba(var(--accent-rgb), 0.52);
+}
+
+.char-sidebar__archive:active {
+  transform: scale(0.97);
 }
 
 .char-sidebar__nav {
@@ -388,6 +430,19 @@ function onSelect(characterId) {
     margin-top: 0;
     font-size: 10px;
     letter-spacing: 0.16em;
+  }
+
+  .char-sidebar__archive {
+    flex: none;
+    align-self: center;
+    width: 36px;
+    height: 36px;
+    margin-top: 0;
+    padding: 0;
+  }
+
+  .char-sidebar__archive span {
+    display: none;
   }
 
   .char-sidebar__nav {

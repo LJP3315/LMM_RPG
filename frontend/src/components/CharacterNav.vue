@@ -12,7 +12,7 @@ const props = defineProps({
   conversations: { type: Object, default: () => ({}) },
 });
 
-const emit = defineEmits(['select', 'back']);
+const emit = defineEmits(['select', 'back', 'archive']);
 
 function previewOf(character) {
   const slot = props.conversations[character.id];
@@ -83,8 +83,19 @@ function onSelect(characterId) {
 
     <div class="char-nav__note">
       <AppIcon name="sparkles" :size="14" />
-      <span>每位角色的对话独立保存在当前浏览器中。</span>
+      <span>对话与存档仅当前浏览器可访问，清除浏览器数据后将无法找回。</span>
     </div>
+
+    <button
+      type="button"
+      class="char-nav__archive"
+      aria-label="故事档案"
+      title="故事档案"
+      @click="emit('archive')"
+    >
+      <AppIcon name="archive" :size="17" />
+      <span>故事档案</span>
+    </button>
 
     <button type="button" class="char-nav__back" aria-label="返回选角" title="返回选角" @click="emit('back')">
       <AppIcon name="back" :size="17" />
@@ -311,6 +322,36 @@ function onSelect(characterId) {
   color: var(--accent);
 }
 
+.char-nav__archive {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(var(--accent-rgb), 0.36);
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--accent-strong);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition:
+    background 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s var(--ease-out);
+}
+
+.char-nav__archive:hover {
+  background: rgba(var(--accent-rgb), 0.2);
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
+.char-nav__archive:active {
+  transform: scale(0.98);
+}
+
 .char-nav__back {
   display: flex;
   align-items: center;
@@ -409,6 +450,7 @@ function onSelect(characterId) {
     font-size: 13px;
   }
 
+  .char-nav__archive,
   .char-nav__back {
     flex: none;
     width: 40px;
@@ -417,6 +459,11 @@ function onSelect(characterId) {
     border-radius: 13px;
   }
 
+  .char-nav__archive {
+    margin-bottom: 0;
+  }
+
+  .char-nav__archive span,
   .char-nav__back span {
     display: none;
   }

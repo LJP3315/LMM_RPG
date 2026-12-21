@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { streamChatMessage } from '@/api/chat';
-import { ApiError } from '@/api/http';
+import { sendChatMessage, streamChatMessage } from '@/api/chat';
+import { ApiError, request } from '@/api/http';
 import { REQUEST_TIMEOUT_MS } from '@/config/constants';
+import { PLAYER_ID_PATTERN } from '@/utils/playerId';
+
+vi.mock('@/api/http', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, request: vi.fn() };
+});
 
 const encoder = new TextEncoder();
 
@@ -54,6 +60,7 @@ let fetchMock;
 beforeEach(() => {
   fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
+  request.mockReset();
 });
 
 afterEach(() => {
@@ -437,5 +444,175 @@ describe('streamChatMessage', () => {
     expect(deltas).toEqual(['开头']);
     expect(reader.cancel).toHaveBeenCalledTimes(1);
     expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends sessionId/clientMessageId and forwards story and done payloads in session mode', async () => {
+    const storyEvents = [{ type: 'chapter_changed', chapterId: 'zhixia-ch2' }];
+    const donePayload = {
+      reply: '嗯。',
+      sessionId: 'ses-1',
+      userMessageId: 'msg-u1',
+      assistantMessageId: 'msg-a1',
+      state: { chapterId: 'zhixia-ch2', chapterTitle: '第二章 · 雨停之后', affinity: 25, endingId: null },
+      story: storyEvents,
+    };
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        'event: delta\ndata: {"text":"嗯。"}\n\n',
+        `event: story\ndata: ${JSON.stringify({ events: storyEvents })}\n\n`,
+        `event: done\ndata: ${JSON.stringify(donePayload)}\n\n`,
+      ]),
+    );
+    const onStory = vi.fn();
+    const onDone = vi.fn();
+
+    const reply = await streamChatMessage({
+      characterId: 'zhixia',
+      message: '你好',
+      sessionId: 'ses-1',
+      clientMessageId: 'cmsg-1',
+      onStory,
+      onDone,
+    });
+
+    expect(reply).toBe('嗯。');
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers['X-Player-Id']).toMatch(PLAYER_ID_PATTERN);
+    expect(JSON.parse(options.body)).toEqual({
+      characterId: 'zhixia',
+      message: '你好',
+      history: [],
+      stream: true,
+      sessionId: 'ses-1',
+      clientMessageId: 'cmsg-1',
+    });
+    expect(onStory).toHaveBeenCalledTimes(1);
+    expect(onStory).toHaveBeenCalledWith(storyEvents);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledWith(donePayload);
+  });
+
+  it('ignores empty or malformed story events and still forwards done', async () => {
+    const donePayload = { reply: '好', sessionId: 'ses-1', state: {} };
+    fetchMock.mockResolvedValue(
+      sseResponse([
+        'event: story\ndata: {"events":[]}\n\n',
+        'event: story\ndata: {"events":"nope"}\n\n',
+        'event: story\ndata: {"events":null}\n\n',
+        'event: story\ndata: not-json\n\n',
+        `event: done\ndata: ${JSON.stringify(donePayload)}\n\n`,
+      ]),
+    );
+    const onStory = vi.fn();
+    const onDone = vi.fn();
+
+    const reply = await streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      sessionId: 'ses-1',
+      onStory,
+      onDone,
+    });
+
+    expect(reply).toBe('好');
+    expect(onStory).not.toHaveBeenCalled();
+    expect(onDone).toHaveBeenCalledWith(donePayload);
+  });
+
+  it('forwards the done payload in the plain JSON fallback and ignores callback exceptions', async () => {
+    const payload = {
+      success: true,
+      reply: ' 好的 ',
+      sessionId: 'ses-1',
+      userMessageId: 'msg-u1',
+      assistantMessageId: 'msg-a1',
+      state: { chapterId: 'zhixia-ch1', affinity: 5, endingId: null },
+    };
+    fetchMock.mockResolvedValue(jsonResponse(200, payload));
+    const onDelta = vi.fn();
+    const onDone = vi.fn(() => {
+      throw new Error('callback failure');
+    });
+    const onStory = vi.fn();
+
+    const reply = await streamChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      sessionId: 'ses-1',
+      onDelta,
+      onStory,
+      onDone,
+    });
+
+    expect(reply).toBe('好的');
+    expect(onDelta).toHaveBeenCalledWith('好的');
+    expect(onDone).toHaveBeenCalledWith(payload);
+    expect(onStory).not.toHaveBeenCalled();
+  });
+
+  it('forwards the done payload for legacy streams without session fields', async () => {
+    fetchMock.mockResolvedValue(
+      sseResponse(['event: delta\ndata: {"text":"好"}\n\n', 'event: done\ndata: {"reply":"好"}\n\n']),
+    );
+    const onDone = vi.fn();
+    await streamChatMessage({ characterId: 'zhixia', message: '嗨', onDone });
+    expect(onDone).toHaveBeenCalledWith({ reply: '好' });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      characterId: 'zhixia',
+      message: '嗨',
+      history: [],
+      stream: true,
+    });
+  });
+});
+
+describe('sendChatMessage', () => {
+  it('posts session fields and returns the trimmed reply', async () => {
+    request.mockResolvedValue({ success: true, reply: '  你好呀  ' });
+
+    const reply = await sendChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      sessionId: 'ses-1',
+      clientMessageId: 'cmsg-1',
+    });
+
+    expect(reply).toBe('你好呀');
+    expect(request).toHaveBeenCalledWith({
+      url: '/chat',
+      method: 'POST',
+      data: {
+        characterId: 'zhixia',
+        message: '嗨',
+        history: [],
+        sessionId: 'ses-1',
+        clientMessageId: 'cmsg-1',
+      },
+    });
+  });
+
+  it('omits blank session fields', async () => {
+    request.mockResolvedValue({ success: true, reply: '好' });
+    await sendChatMessage({
+      characterId: 'zhixia',
+      message: '嗨',
+      sessionId: '',
+      clientMessageId: '',
+    });
+    expect(request.mock.calls[0][0].data).toEqual({ characterId: 'zhixia', message: '嗨', history: [] });
+  });
+
+  it('rejects invalid payloads and empty replies', async () => {
+    request.mockResolvedValue({ success: false });
+    await expect(sendChatMessage({ characterId: 'zhixia', message: '嗨' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'INVALID_RESPONSE',
+    });
+
+    request.mockResolvedValue({ success: true, reply: '   ' });
+    await expect(sendChatMessage({ characterId: 'zhixia', message: '嗨' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'EMPTY_REPLY',
+    });
   });
 });

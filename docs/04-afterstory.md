@@ -839,16 +839,16 @@ actions：
 
 - [ ] `backend/src/services/afterstoryService.js`：创建、读取、分页、删除、TTL 清理、级联删除
 - [ ] `backend/src/routes/afterstory.js`：`POST /api/sessions/:id/afterstory` 与 `/api/afterstory/*` 路由
-- [ ] `playerStore`：`readAfterstory` / `writeAfterstory` / `deleteAfterstory` / `deleteAfterstoryBySource` / `listAfterstory` 文件与内存实现
-- [ ] 聊天链路：识别 `aft_` 资源、跳过剧情判定、`done.afterstory`、冻结 `state`、落库前存在性检查
+- [x] `playerStore`：`readAfterstory` / `writeAfterstory` / `deleteAfterstory` / `deleteAfterstoryBySource` / `listAfterstory` 文件与内存实现（Phase 0 已完成）
+- [ ] 聊天链路：识别 `aft_` 资源、跳过剧情判定、`done.afterstory`、冻结 `state`、落库前存在性检查（Phase 0 已在入参校验中识别 `aft_` 前缀，并返回 `404 AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；后日谈聊天流程待 Phase 3.5）
 - [ ] 记忆服务：支持 afterstory 资源前缀，抽取/删除/清空只写临时文件，在途抽取保护
-- [ ] 存档服务：拒绝后日谈 ID，返回 `409 AFTERSTORY_READONLY`
-- [ ] `promptBuilder`：`【后日谈】` 段与预算、结局 `afterstoryPrompt` 读取
+- [x] 存档服务：拒绝后日谈 ID，返回 `409 AFTERSTORY_READONLY`（Phase 1 已完成）
+- [x] `promptBuilder`：`【后日谈】` 段与预算、结局 `afterstoryPrompt` 读取（Phase 0 已完成渲染与预算，`afterstoryPrompt` 暂回退到 `epilogue`；配置读取与校验待 Phase 3.5）
 - [ ] 剧情配置：6 个结局补充 `afterstoryPrompt`，校验与测试
-- [ ] 删除会话/玩家时级联删除后日谈；启动与定时 TTL 清理
-- [ ] 前端：`api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与离开守卫
+- [x] 删除会话/玩家时级联删除后日谈；启动与定时 TTL 清理（会话删除级联与删除玩家目录已随 Phase 0 完成；启动与定时 TTL 清理待 Phase 3.5）
+- [ ] 前端：`api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与离开守卫（Phase 0 已预留 `api/afterstory.js` 请求封装，页面与 store 待 Phase 3.5）
 - [ ] 前端：结局画面「后日谈」按钮、后日谈横幅、冻结状态侧栏、记忆面板后日谈模式
-- [ ] 配置项与 README 更新
+- [ ] 配置项与 README 更新（Phase 0 已加入 `AFTERSTORY_ENABLED` / `MAX_AFTERSTORY_MESSAGES` / `AFTERSTORY_TTL_HOURS`；其余配置与 README 更新待 Phase 3.5）
 - [ ] 后端单元/接口测试、前端测试、手工验收
 
 ---
@@ -859,3 +859,81 @@ actions：
 2. 后日谈是否需要模型生成的开场白？当前沿用结局对话、由玩家先开口，避免额外调用与不确定性。
 3. 返回前是否需要“复制本次后日谈文本”之类的导出？当前不支持，后日谈按设计不保留。
 4. 24 小时 TTL 是否合适？关闭标签页后的临时文件最多保留 24 小时，但下次从同一源会话进入时会立即替换。
+
+---
+
+## 16. 实现备注（Phase 0 / Phase 1 预置）
+
+> 状态：后日谈本体（`afterstoryService.js`、路由、前端页面、TTL 清理、记忆隔离）留待 Phase 3.5。Phase 0（会话底座）与 Phase 1（存档系统）已完成以下“地基”，后续实现直接复用，不要重复造轮子。
+
+### 16.1 存储层（Phase 0 已完成）
+
+- `backend/src/storage/playerStore.js` 的文件实现与内存实现均已提供后日谈方法，接口一致、读写深拷贝、经 `withPlayerLock` 串行化：
+  - 路径：`<dataDir>/players/<playerId>/afterstory/<afterstoryId>.json`；
+  - `readAfterstory(playerId, afterstoryId)`：不存在返回 `null`；`afterstoryId` 不符合 `isAfterstoryId` 时抛 `400 INVALID_AFTERSTORY_ID`；
+  - `writeAfterstory(playerId, afterstory)`：校验 `afterstory.id` 为合法 `aft_` ID；`afterstory.playerId !== playerId` 抛 `400 VALIDATION_ERROR`（“后日谈归属不正确。”）；原子写入；
+  - `deleteAfterstory(playerId, afterstoryId)`：幂等删除，文件不存在不报错；
+  - `deleteAfterstoryBySource(playerId, sourceSessionId)`：扫描该玩家的 `afterstory/`，删除所有 `sourceSessionId` 匹配的临时文件，返回删除数量；单个损坏文件跳过并记录警告（日志仅含脱敏路径与错误码）；
+  - `listAfterstory(playerId)`：返回 `[{ id, sourceSessionId, updatedAt }]`，按 `updatedAt` 升序，供 TTL 清理使用；损坏文件跳过。
+  - 后日谈不进入 `player.json` 索引，不计入会话 / 存档上限。
+- `deleteSession(playerId, sessionId)` 在文件与内存实现中都会级联调用 `deleteAfterstoryBySourceUnlocked` 删除源会话对应的后日谈（对应 §12 第 4 条）；
+- `deletePlayer(playerId)` 删除整个玩家目录（文件实现 `fsp.rm(recursive)`，内存实现删除整个 `players` 条目），天然包含 `afterstory/`。
+- `backend/src/utils/ids.js`：`AFTERSTORY_ID_PATTERN = /^aft_[a-z0-9-]{8,64}$/`、`isAfterstoryId(value)`、`generateAfterstoryId()`（`aft_${crypto.randomUUID()}`，预留给 Phase 3.5 创建后日谈时使用）。
+
+### 16.2 存档边界（Phase 1 已完成）
+
+- `backend/src/utils/saveIds.js`：
+  - `afterstoryReadonlyError()` → `AppError`：`409 AFTERSTORY_READONLY`，消息“后日谈内容为只读临时分支，不支持此操作。”；
+  - `assertSaveIdParam(saveId)`：`aft_` 前缀 → `409 AFTERSTORY_READONLY`；其他不符合 `sav_` 格式 → `400 INVALID_SAVE_ID`。
+- `backend/src/services/saveService.js`：
+  - `createSave`：`sessionId` 以 `aft_` 开头 → `409 AFTERSTORY_READONLY`（不创建存档）；
+  - `getSave`、`getSaveMessages`、`updateSave`、`deleteSave`、`loadSave`：路径中的 `aft_` ID 均经 `assertSaveIdParam` 返回 `409 AFTERSTORY_READONLY`。
+- `backend/src/services/saveExportService.js`：
+  - `exportSave` 经 `loadSaveForExport` 调用 `assertSaveIdParam`，`aft_` ID → `409 AFTERSTORY_READONLY`；
+  - `exportAllSaves` 只导出 `kind: 'manual'` 的存档，后日谈不会出现在导出文件中；
+  - `importSaves` 不保留任何 `aft_` 引用：存档 `id` 重新生成、`sessionId` 置 `null`、消息 / 记忆 / 日志 ID 只保留快照内合法 ID，`snapshot.story.endingId` 仅作为字符串保留且不据此访问配置。
+
+### 16.3 聊天入参（Phase 0 已完成）
+
+- `backend/src/validation/chat.js`：`sessionId` 以 `aft_` 开头时用 `isAfterstoryId` 校验，合法则标记 `isAfterstory: true` 并跳过普通会话 ID 校验；非法格式 → `400 INVALID_SESSION_ID`；
+- `backend/src/routes/chat.js` `handleSessionChat`：`isAfterstory` 为真时：
+  - `AFTERSTORY_ENABLED=false` → `404 AFTERSTORY_DISABLED`（“后日谈功能暂未开启。”）；
+  - 否则 → `404 AFTERSTORY_NOT_FOUND`（“后日谈不存在或尚未开启。”）。
+  - 即 Phase 3.5 之前 `aft_` 会话不会被当作普通会话读写；Phase 3.5 将在此分支接入真正的后日谈聊天（跳过剧情判定、`done.afterstory`、冻结 `state` 等）。
+
+### 16.4 Prompt 渲染（Phase 0 已完成）
+
+- `backend/src/services/promptBuilder.js` 已提供 `mode: 'afterstory'` 的完整组装路径，供 Phase 3.5 直接调用：
+  - `renderAfterstorySection({ characterId, story, ending, budget = LIMITS.STORY_PROMPT_BUDGET })`，标题 `【后日谈】`，预算 600 字（当前复用 `STORY_PROMPT_BUDGET`）：
+    1. `故事已经结束。结局：{ending.title}`（≤ 60 字）；
+    2. 结局背景文本：`ending.afterstoryPrompt ?? ending.epilogue ?? ending.summary`（≤ 300 字）——当前元数据尚未配置 `afterstoryPrompt`，实际使用 `epilogue`；
+    3. `关系：{band}`（由 `story.affinity` 换算区间标签，不注入数值）；
+    4. 最多 3 条有效注记（未过期、按 `createdAt` 倒序），前缀 `结局时的近况：`，逐条 `- {text}`。
+  - `AFTERSTORY_RULES`：`【后日谈规则】`，四条——不重新推动主线 / 不自行宣布新任务、章节、事件或结局；保持结局中的关系与情绪；玩家问起结局之后的事时自然延续、不编造重大变故；不提及“后日谈”“系统”“记忆”“好感度”等词。
+  - `AFTERSTORY_OUTPUT_RULES`：`【输出要求】`，保持角色口吻、不提及“设定”“系统”“好感度”等词、不输出以上段落。
+  - `buildSystemPrompt({ character, memory, story, mode: 'afterstory', ending, now })` 的顺序：角色人设 → 长期记忆段 → `【后日谈】` 段 → `AFTERSTORY_RULES` → `AFTERSTORY_OUTPUT_RULES`；后日谈模式下不渲染 `【当前剧情】` 与 `STORY_RULES`。空段不追加。
+  - `buildPrompt({ character, session, currentMessageId, excludeMessageIds, mode: 'afterstory', ending, now })` 返回 `{ systemPrompt, history, message }`，历史窗口逻辑与普通模式一致（排除 greeting 与指定 ID，最多 40 条 / 12000 字符）。
+- 记忆段 `renderMemorySection` 在后日谈模式下复用同一套规则（active 且 confidence ≥ 0.6，预算 800 字），Phase 3.5 只需传入后日谈临时文件里的 `memory` 副本即可实现隔离。
+
+### 16.5 配置与前端预留
+
+- `backend/src/config/limits.js`：`MAX_AFTERSTORY_MESSAGES = 200`、`AFTERSTORY_TTL_HOURS = 24`；
+- `backend/src/config/env.js`：`afterstoryEnabled`（`AFTERSTORY_ENABLED`，默认 `true`）、`maxAfterstoryMessages`（`MAX_AFTERSTORY_MESSAGES`）、`afterstoryTtlHours`（`AFTERSTORY_TTL_HOURS`）；
+- `backend/.env.example` 已列出以上三个变量；
+- `frontend/src/api/afterstory.js`：已按 §9.1 预留请求封装 `createAfterstory` / `getAfterstory` / `getAfterstoryMessages` / `deleteAfterstory` / `getAfterstoryMemory` / `clearAfterstoryMemory` / `deleteAfterstoryMemoryFact` / `extractAfterstoryMemory`，当前无任何页面或 store 调用。
+- 尚未实现：`afterstoryService.js`、`routes/afterstory.js`、`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`、`AFTERSTORY_PROMPT_BUDGET_CHARS`、记忆服务的 `aft_` 前缀支持、前端 `stores/afterstory.js` / `AfterstoryView.vue` / 路由与守卫 / 结局画面入口 / 后日谈横幅、6 个结局的 `afterstoryPrompt`。
+
+---
+
+## 17. 与设计的差异（Phase 0 / Phase 1 预置）
+
+| 设计 | 实际实现 | 说明 |
+| --- | --- | --- |
+| `afterstoryId` 必须匹配 `^aft_[0-9a-f-]{36}$` | `AFTERSTORY_ID_PATTERN = /^aft_[a-z0-9-]{8,64}$/` | 与 `sav_` / `sess_` / `msg_` 等 ID 校验风格一致；`generateAfterstoryId()` 生成 `aft_<uuid>` |
+| 结局配置必填 `afterstoryPrompt` | 元数据尚未配置；`renderAfterstorySection` 按 `afterstoryPrompt ?? epilogue ?? summary` 回退 | Phase 3.5 补充 6 个结局的 `afterstoryPrompt` 与校验，届时回退仅作为兜底 |
+| 后日谈 Prompt 预算配置项 `AFTERSTORY_PROMPT_BUDGET_CHARS`（默认 600，含 `【后日谈】` + `【后日谈规则】`） | 暂复用 `LIMITS.STORY_PROMPT_BUDGET = 600`，预算只约束 `【后日谈】` 段（含标题），`AFTERSTORY_RULES` 与 `AFTERSTORY_OUTPUT_RULES` 作为固定规则不计入预算 | 预算数值一致；`afterstoryPrompt` 上限 300 字、注记最多 3 条，规则文本为常量；Phase 3.5 如需单独调整再新增配置 |
+| `AFTERSTORY_RULES` 为设计中的规则文案 | 已按 §6.2 实现为四条 `【后日谈规则】` + `AFTERSTORY_OUTPUT_RULES`（后者不提及“后日谈”一词，避免模型复述） | 见 `promptBuilder.js` |
+| 配置项 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` | 尚未加入 `env.js` / `.env.example` | 随 TTL 清理在 Phase 3.5 实现 |
+| `POST /api/chat` 对 `aft_` 资源走同一 SSE 链路 | 当前仅识别 `aft_` 并返回 `404 AFTERSTORY_NOT_FOUND`（或 `AFTERSTORY_DISABLED`） | Phase 3.5 接入真实后日谈分支 |
+| `playerStore` 后日谈方法 | 已实现，且 `deleteSession` 自动级联 `deleteAfterstoryBySource`；`listAfterstory` 返回 `{ id, sourceSessionId, updatedAt }` | 供 TTL 清理与测试使用 |
+| 前端 `api/afterstory.js` | 已预留请求封装，但无 store / 页面 / 路由调用 | 接口路径与 §9.1 一致 |

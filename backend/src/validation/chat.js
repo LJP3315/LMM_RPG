@@ -1,6 +1,11 @@
 import { LIMITS } from '../config/limits.js';
 import { AppError } from '../errors.js';
 import { getCharacter } from '../characters/index.js';
+import {
+  hasPrefix,
+  isAfterstoryId,
+  isSessionId,
+} from '../utils/ids.js';
 
 function invalid(status, code, message) {
   return new AppError({ status, code, message, retryable: false });
@@ -92,17 +97,58 @@ export function validateChatRequest(body) {
     );
   }
 
-  if (history !== undefined && !Array.isArray(history)) {
-    throw invalid(400, 'INVALID_HISTORY', '对话历史格式不正确。');
+  // sessionId：会话模式下服务端会话是唯一事实来源，忽略客户端 history
+  const rawSessionId = body.sessionId;
+  let sessionId = null;
+  let isAfterstory = false;
+  if (rawSessionId !== undefined && rawSessionId !== null && rawSessionId !== '') {
+    if (typeof rawSessionId !== 'string') {
+      throw invalid(400, 'INVALID_SESSION_ID', '会话标识无效。');
+    }
+    const candidate = rawSessionId.trim();
+    if (hasPrefix(candidate, 'aft_')) {
+      if (!isAfterstoryId(candidate)) {
+        throw invalid(400, 'INVALID_SESSION_ID', '会话标识无效。');
+      }
+      sessionId = candidate;
+      isAfterstory = true;
+    } else if (isSessionId(candidate)) {
+      sessionId = candidate;
+    } else {
+      throw invalid(400, 'INVALID_SESSION_ID', '会话标识无效。');
+    }
   }
-  if (Array.isArray(history) && history.length > LIMITS.MAX_RAW_HISTORY_ITEMS) {
-    throw invalid(400, 'HISTORY_TOO_LONG', '对话历史太长了，请开启新对话后再继续。');
+
+  let clientMessageId = null;
+  if (sessionId) {
+    if (typeof body.clientMessageId !== 'string') {
+      throw invalid(400, 'VALIDATION_ERROR', '缺少消息标识（clientMessageId）。');
+    }
+    const candidate = body.clientMessageId.trim();
+    if (!candidate || candidate.length > LIMITS.CLIENT_MESSAGE_ID_MAX_LENGTH) {
+      throw invalid(400, 'VALIDATION_ERROR', '消息标识（clientMessageId）格式不正确。');
+    }
+    clientMessageId = candidate;
+  }
+
+  let sanitizedHistory = [];
+  if (!sessionId) {
+    if (history !== undefined && !Array.isArray(history)) {
+      throw invalid(400, 'INVALID_HISTORY', '对话历史格式不正确。');
+    }
+    if (Array.isArray(history) && history.length > LIMITS.MAX_RAW_HISTORY_ITEMS) {
+      throw invalid(400, 'HISTORY_TOO_LONG', '对话历史太长了，请开启新对话后再继续。');
+    }
+    sanitizedHistory = sanitizeHistory(Array.isArray(history) ? history : []);
   }
 
   return {
     character,
     message: trimmedMessage,
-    history: sanitizeHistory(Array.isArray(history) ? history : []),
+    history: sanitizedHistory,
     stream: body.stream === true,
+    sessionId,
+    clientMessageId,
+    isAfterstory,
   };
 }

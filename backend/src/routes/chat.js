@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { validateChatRequest } from '../validation/chat.js';
 import { AppError } from '../errors.js';
+import { parsePlayerId } from '../middleware/player.js';
+import { buildPrompt } from '../services/promptBuilder.js';
+import { buildSessionState } from '../services/sessionService.js';
 
 const HEARTBEAT_INTERVAL_MS = 15000;
 const INTERNAL_ERROR_EVENT = {
@@ -37,12 +40,7 @@ function toErrorEventData(error) {
   return { success: false, error: { ...INTERNAL_ERROR_EVENT } };
 }
 
-/**
- * 流式响应：请求体带 stream: true 时，以 SSE 推送模型增量。
- * 事件：delta（{ text }）、done（{ reply }）、error（{ success: false, error }）。
- * 校验与限流发生在发送响应头之前，出错时仍由统一错误中间件返回 JSON。
- */
-async function handleStream({ res, chatService, logger, character, message, history }) {
+function startSse(res) {
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -50,7 +48,12 @@ async function handleStream({ res, chatService, logger, character, message, hist
   res.setHeader('X-Accel-Buffering', 'no');
   res.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
+}
 
+/**
+ * 建立 SSE 心跳与客户端断开监听。
+ */
+function createSseSession(res) {
   const controller = new AbortController();
   let clientClosed = false;
 
@@ -69,6 +72,26 @@ async function handleStream({ res, chatService, logger, character, message, hist
   }, HEARTBEAT_INTERVAL_MS);
   heartbeat.unref?.();
 
+  return {
+    controller,
+    isClientClosed: () => clientClosed,
+    stop() {
+      clearInterval(heartbeat);
+      res.off('close', onClose);
+    },
+  };
+}
+
+/**
+ * 流式响应（旧版无会话模式）：请求体带 stream: true 时，以 SSE 推送模型增量。
+ * 事件：delta（{ text }）、done（{ reply }）、error（{ success: false, error }）。
+ * 校验与限流发生在发送响应头之前，出错时仍由统一错误中间件返回 JSON。
+ */
+async function handleStream({ res, chatService, logger, character, message, history }) {
+  startSse(res);
+  const sse = createSseSession(res);
+  const { controller } = sse;
+
   let raw = '';
   let streamError = null;
 
@@ -79,19 +102,18 @@ async function handleStream({ res, chatService, logger, character, message, hist
       history,
       signal: controller.signal,
     })) {
-      if (clientClosed || controller.signal.aborted) break;
+      if (sse.isClientClosed() || controller.signal.aborted) break;
       raw += delta;
       writeSseEvent(res, 'delta', { text: delta });
     }
   } catch (error) {
     streamError = error;
   } finally {
-    clearInterval(heartbeat);
-    res.off('close', onClose);
+    sse.stop();
   }
 
   // 客户端已断开：上游请求已随 signal 取消，这里不再写任何内容
-  if (clientClosed || controller.signal.aborted || res.writableEnded || res.destroyed) return;
+  if (sse.isClientClosed() || controller.signal.aborted || res.writableEnded || res.destroyed) return;
 
   if (streamError) {
     if (!(streamError instanceof AppError)) {
@@ -113,11 +135,305 @@ async function handleStream({ res, chatService, logger, character, message, hist
   writeSseEvent(res, 'done', { reply });
 }
 
-export function createChatRouter({ chatService, rateLimiter, logger = console }) {
+function buildSessionDonePayload({
+  session,
+  reply,
+  userMessageId,
+  assistantMessageId,
+  storyEvents = [],
+}) {
+  return {
+    reply,
+    sessionId: session.id,
+    userMessageId,
+    assistantMessageId,
+    state: buildSessionState(session),
+    story: storyEvents,
+  };
+}
+
+/**
+ * 会话模式下的流式回复：生成完成后写入助手消息；客户端中断时保存半截回复。
+ */
+async function handleSessionStream({
+  res,
+  chatService,
+  sessionService,
+  logger,
+  playerId,
+  character,
+  sessionId,
+  prompt,
+  userMessageId,
+  interruptedAssistant,
+}) {
+  startSse(res);
+  const sse = createSseSession(res);
+  const { controller } = sse;
+
+  let raw = '';
+  let streamError = null;
+
+  try {
+    for await (const delta of chatService.streamReply({
+      character,
+      message: prompt.message,
+      history: prompt.history,
+      systemPrompt: prompt.systemPrompt,
+      signal: controller.signal,
+    })) {
+      if (sse.isClientClosed() || controller.signal.aborted) break;
+      raw += delta;
+      writeSseEvent(res, 'delta', { text: delta });
+    }
+  } catch (error) {
+    streamError = error;
+  } finally {
+    sse.stop();
+  }
+
+  const aborted = sse.isClientClosed() || controller.signal.aborted;
+  const unwritable = res.writableEnded || res.destroyed;
+
+  // 用户停止 / 客户端断开：保存已生成的部分回复并标记 interrupted
+  if (aborted || (unwritable && !streamError)) {
+    const partial = raw.trim();
+    if (partial) {
+      try {
+        await sessionService.appendAssistantMessage(playerId, sessionId, {
+          content: partial,
+          interrupted: true,
+          replaceMessageId: interruptedAssistant?.id ?? null,
+        });
+      } catch (error) {
+        logger.error?.('[chat] failed to persist interrupted reply', {
+          name: error?.name ?? 'Error',
+          code: error?.code ?? null,
+          characterId: character.id,
+          sessionId,
+        });
+      }
+    }
+    return;
+  }
+
+  if (streamError) {
+    if (!(streamError instanceof AppError)) {
+      logger.error?.('[chat] streaming failed unexpectedly', {
+        name: streamError?.name ?? 'Error',
+        characterId: character.id,
+      });
+    }
+    writeSseEvent(res, 'error', toErrorEventData(streamError));
+    return;
+  }
+
+  const reply = raw.trim();
+  if (!reply) {
+    writeSseEvent(res, 'error', { success: false, error: { ...EMPTY_REPLY_EVENT } });
+    return;
+  }
+
+  let saved;
+  try {
+    saved = await sessionService.appendAssistantMessage(playerId, sessionId, {
+      content: reply,
+      interrupted: false,
+      replaceMessageId: interruptedAssistant?.id ?? null,
+    });
+  } catch (error) {
+    logger.error?.('[chat] failed to persist reply', {
+      name: error?.name ?? 'Error',
+      code: error?.code ?? null,
+      characterId: character.id,
+      sessionId,
+    });
+    const publicError =
+      error instanceof AppError
+        ? error
+        : new AppError({
+            status: 500,
+            code: 'STORE_ERROR',
+            message: '回复保存失败，请稍后重试。',
+            retryable: true,
+          });
+    writeSseEvent(res, 'error', toErrorEventData(publicError));
+    return;
+  }
+
+  writeSseEvent(
+    res,
+    'done',
+    buildSessionDonePayload({
+      session: saved.session,
+      reply,
+      userMessageId,
+      assistantMessageId: saved.message.id,
+    }),
+  );
+}
+
+/**
+ * 会话模式（带 sessionId）：服务端会话是唯一事实来源，忽略客户端 history。
+ */
+async function handleSessionChat({
+  req,
+  res,
+  validated,
+  chatService,
+  sessionService,
+  busyTracker,
+  logger,
+  afterstoryEnabled = true,
+}) {
+  const { character, sessionId, clientMessageId, stream, isAfterstory } = validated;
+  const playerId = parsePlayerId(req);
+
+  if (isAfterstory) {
+    if (!afterstoryEnabled) {
+      throw new AppError({
+        status: 404,
+        code: 'AFTERSTORY_DISABLED',
+        message: '后日谈功能暂未开启。',
+      });
+    }
+    throw new AppError({
+      status: 404,
+      code: 'AFTERSTORY_NOT_FOUND',
+      message: '后日谈不存在或尚未开启。',
+    });
+  }
+
+  if (!busyTracker.tryAcquire(sessionId)) {
+    throw new AppError({
+      status: 409,
+      code: 'SESSION_BUSY',
+      message: '上一条回复还在生成中，请稍候再试。',
+      retryable: true,
+    });
+  }
+
+  try {
+    const appended = await sessionService.appendUserMessage(playerId, sessionId, {
+      content: validated.message,
+      clientMessageId,
+      characterId: character.id,
+    });
+    const { session, userMessage, existingAssistant, interruptedAssistant } = appended;
+
+    // 幂等重试：该 clientMessageId 已有完整回复，直接复用，不再调用模型
+    if (existingAssistant) {
+      const payload = buildSessionDonePayload({
+        session,
+        reply: existingAssistant.content,
+        userMessageId: userMessage.id,
+        assistantMessageId: existingAssistant.id,
+      });
+      if (stream) {
+        startSse(res);
+        writeSseEvent(res, 'delta', { text: existingAssistant.content });
+        writeSseEvent(res, 'done', payload);
+        res.end();
+      } else {
+        res.json({ success: true, ...payload });
+      }
+      return;
+    }
+
+    const prompt = buildPrompt({
+      character,
+      session,
+      currentMessageId: userMessage.id,
+      excludeMessageIds: interruptedAssistant ? [interruptedAssistant.id] : [],
+    });
+    // 当前用户消息内容以服务端落盘的为准（重试时避免客户端篡改上下文）
+    prompt.message = userMessage.content;
+
+    if (stream) {
+      await handleSessionStream({
+        res,
+        chatService,
+        sessionService,
+        logger,
+        playerId,
+        character,
+        sessionId,
+        prompt,
+        userMessageId: userMessage.id,
+        interruptedAssistant,
+      });
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
+
+    let reply;
+    try {
+      reply = await chatService.generateReply({
+        character,
+        message: prompt.message,
+        history: prompt.history,
+        systemPrompt: prompt.systemPrompt,
+      });
+    } catch (error) {
+      // 模型失败：保留用户消息，不写入助手消息，由统一错误中间件返回 JSON 错误
+      throw error;
+    }
+
+    const saved = await sessionService.appendAssistantMessage(playerId, sessionId, {
+      content: reply,
+      interrupted: false,
+      replaceMessageId: interruptedAssistant?.id ?? null,
+    });
+
+    res.json({
+      success: true,
+      ...buildSessionDonePayload({
+        session: saved.session,
+        reply,
+        userMessageId: userMessage.id,
+        assistantMessageId: saved.message.id,
+      }),
+    });
+  } finally {
+    busyTracker.release(sessionId);
+  }
+}
+
+export function createChatRouter({
+  chatService,
+  rateLimiter,
+  logger = console,
+  sessionService = null,
+  busyTracker = null,
+  afterstoryEnabled = true,
+}) {
   const router = Router();
 
   router.post('/', rateLimiter, async (req, res) => {
-    const { character, message, history, stream } = validateChatRequest(req.body);
+    const validated = validateChatRequest(req.body);
+    const { character, message, history, stream, sessionId } = validated;
+
+    if (sessionId) {
+      if (!sessionService || !busyTracker) {
+        throw new AppError({
+          status: 500,
+          code: 'STORE_ERROR',
+          message: '会话服务尚未准备好，请稍后再试。',
+          retryable: true,
+        });
+      }
+      await handleSessionChat({
+        req,
+        res,
+        validated,
+        chatService,
+        sessionService,
+        busyTracker,
+        logger,
+        afterstoryEnabled,
+      });
+      return;
+    }
 
     if (stream) {
       await handleStream({ res, chatService, logger, character, message, history });

@@ -71,9 +71,13 @@ export function createChatService({ llmClient, logger = console }) {
    * 组装 System Prompt + 已清洗的历史 + 当前消息。
    * System Prompt 始终来自服务端角色配置，绝不采用客户端传入的任何 system 内容。
    */
-  function buildMessages({ character, message, history }) {
+  function buildMessages({ character, message, history, systemPrompt }) {
+    const systemContent =
+      typeof systemPrompt === 'string' && systemPrompt
+        ? systemPrompt
+        : character.systemPrompt;
     return [
-      { role: 'system', content: character.systemPrompt },
+      { role: 'system', content: systemContent },
       ...history,
       { role: 'user', content: message },
     ];
@@ -102,8 +106,8 @@ export function createChatService({ llmClient, logger = console }) {
     /**
      * 组装消息，调用模型并返回完整回复文本（非流式，保留给普通 JSON 请求使用）。
      */
-    async generateReply({ character, message, history }) {
-      const messages = buildMessages({ character, message, history });
+    async generateReply({ character, message, history, systemPrompt }) {
+      const messages = buildMessages({ character, message, history, systemPrompt });
 
       try {
         const reply = await llmClient.generateReply(messages);
@@ -122,8 +126,8 @@ export function createChatService({ llmClient, logger = console }) {
      * @param {{ character: object, message: string, history: Array<object>, signal?: AbortSignal }} params
      * @returns {AsyncGenerator<string>}
      */
-    async *streamReply({ character, message, history, signal }) {
-      const messages = buildMessages({ character, message, history });
+    async *streamReply({ character, message, history, signal, systemPrompt }) {
+      const messages = buildMessages({ character, message, history, systemPrompt });
       let raw = '';
 
       try {

@@ -1,6 +1,7 @@
 import { ApiError, request, toApiError } from '@/api/http';
 import { createSseParser } from '@/api/sse';
 import { FALLBACK_ERROR_MESSAGE, REQUEST_TIMEOUT_MS } from '@/config/constants';
+import { getPlayerId } from '@/utils/playerId';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
@@ -19,14 +20,18 @@ function abortError() {
 
 /**
  * 请求后端与指定角色对话（非流式，保留给普通 JSON 请求使用）。
- * @param {{ characterId: string, message: string, history: Array<{role: 'user'|'assistant', content: string}> }} payload
+ * 传入 sessionId 时进入服务端会话模式（会话状态以服务端为准，忽略 history）。
+ * @param {{ characterId: string, message: string, history?: Array<{role: 'user'|'assistant', content: string}>, sessionId?: string, clientMessageId?: string }} payload
  * @returns {Promise<string>} 角色回复文本
  */
-export async function sendChatMessage({ characterId, message, history = [] }) {
+export async function sendChatMessage({ characterId, message, history = [], sessionId, clientMessageId }) {
+  const data = { characterId, message, history };
+  if (typeof sessionId === 'string' && sessionId) data.sessionId = sessionId;
+  if (typeof clientMessageId === 'string' && clientMessageId) data.clientMessageId = clientMessageId;
   const payload = await request({
     url: '/chat',
     method: 'POST',
-    data: { characterId, message, history },
+    data,
   });
 
   if (!payload || payload.success !== true) {
@@ -57,8 +62,12 @@ export async function sendChatMessage({ characterId, message, history = [] }) {
  *   characterId: string,
  *   message: string,
  *   history?: Array<{role: 'user'|'assistant', content: string}>,
+ *   sessionId?: string,
+ *   clientMessageId?: string,
  *   signal?: AbortSignal,
  *   onDelta?: (text: string) => void,
+ *   onStory?: (events: Array<object>) => void,
+ *   onDone?: (payload: object) => void,
  * }} params
  * @returns {Promise<string>} 完整回复文本
  */
@@ -66,8 +75,12 @@ export async function streamChatMessage({
   characterId,
   message,
   history = [],
+  sessionId,
+  clientMessageId,
   signal,
   onDelta,
+  onStory,
+  onDone,
 }) {
   const controller = new AbortController();
   let timedOut = false;
@@ -89,6 +102,24 @@ export async function streamChatMessage({
 
   const emitDelta = (text) => {
     if (typeof onDelta === 'function' && typeof text === 'string' && text) onDelta(text);
+  };
+
+  const emitDone = (payload) => {
+    if (typeof onDone !== 'function' || !payload || typeof payload !== 'object') return;
+    try {
+      onDone(payload);
+    } catch {
+      // 回调异常不影响回复结果的返回
+    }
+  };
+
+  const emitStory = (events) => {
+    if (typeof onStory !== 'function' || !Array.isArray(events) || events.length === 0) return;
+    try {
+      onStory(events);
+    } catch {
+      // 回调异常不影响流式读取
+    }
   };
 
   let reader = null;
@@ -127,13 +158,17 @@ export async function streamChatMessage({
 
     let response;
     try {
+      const body = { characterId, message, history, stream: true };
+      if (typeof sessionId === 'string' && sessionId) body.sessionId = sessionId;
+      if (typeof clientMessageId === 'string' && clientMessageId) body.clientMessageId = clientMessageId;
       response = await fetch(`${API_BASE_URL}/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
+          'X-Player-Id': getPlayerId(),
         },
-        body: JSON.stringify({ characterId, message, history, stream: true }),
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
     } catch (error) {
@@ -184,6 +219,7 @@ export async function streamChatMessage({
       }
       const reply = payload.reply.trim();
       emitDelta(reply);
+      emitDone(payload);
       succeeded = true;
       return reply;
     }
@@ -198,6 +234,7 @@ export async function streamChatMessage({
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     let finalReply = null;
+    let donePayload = null;
     let doneReceived = false;
     let streamError = null;
 
@@ -215,8 +252,12 @@ export async function streamChatMessage({
 
       if (event === 'delta') {
         if (typeof payload.text === 'string') emitDelta(payload.text);
+      } else if (event === 'story') {
+        // 剧情事件在 done 之前到达；旧前端可直接忽略未知事件
+        emitStory(payload.events);
       } else if (event === 'done') {
         finalReply = typeof payload.reply === 'string' ? payload.reply.trim() : '';
+        donePayload = payload;
         doneReceived = true;
       } else if (event === 'error') {
         const info = payload.error && typeof payload.error === 'object' ? payload.error : {};
@@ -277,6 +318,7 @@ export async function streamChatMessage({
         retryable: true,
       });
     }
+    emitDone(donePayload);
     succeeded = true;
     return finalReply;
 

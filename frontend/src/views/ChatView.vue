@@ -8,22 +8,31 @@ import CharacterStage from '@/components/CharacterStage.vue';
 import ChatComposer from '@/components/ChatComposer.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import MessageBubble from '@/components/MessageBubble.vue';
+import SaveDialog from '@/components/SaveDialog.vue';
 import TypingIndicator from '@/components/TypingIndicator.vue';
+import { toApiError } from '@/api/http';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { SITE_TITLE, STAGE_COLLAPSED_KEY } from '@/config/constants';
 import { useCharacterStore } from '@/stores/characters';
 import { hasConversation, useChatStore } from '@/stores/chat';
+import { useToastStore } from '@/stores/toast';
+import { buildDefaultSaveName } from '@/utils/saveFormat';
 
 const route = useRoute();
 const router = useRouter();
 const characterStore = useCharacterStore();
 const chatStore = useChatStore();
+const toast = useToastStore();
 
 const scrollEl = ref(null);
 const composerRef = ref(null);
 const stickToBottom = ref(true);
 const showScrollButton = ref(false);
 const dialog = ref({ open: false, type: '' });
+const dialogBusy = ref(false);
+const saveOpen = ref(false);
+const saveBusy = ref(false);
+const saveError = ref('');
 
 function readStageCollapsed() {
   try {
@@ -53,6 +62,19 @@ const theme = computed(() => getCharacterTheme(characterId.value));
 const themeVars = computed(() => themeToCssVars(theme.value));
 
 const slot = computed(() => chatStore.slotOf(characterId.value));
+const session = computed(() => chatStore.sessionOf(characterId.value));
+const sessionStatus = computed(() => session.value?.status || 'active');
+const readOnly = computed(
+  () => sessionStatus.value === 'ended' || sessionStatus.value === 'archived',
+);
+const readOnlyTitle = computed(() =>
+  sessionStatus.value === 'archived' ? '这段故事已归档，只能回顾。' : '这段故事已经落幕。',
+);
+const readOnlyHint = computed(() =>
+  sessionStatus.value === 'archived'
+    ? '这份会话已被新的进度取代，可以到故事档案里回顾。'
+    : '可以到故事档案里回顾这段故事，或开始新的故事。',
+);
 const messages = computed(() => slot.value?.messages || []);
 const pending = computed(() => Boolean(slot.value?.pending));
 const failed = computed(() => (!pending.value && slot.value?.failed) || null);
@@ -76,8 +98,38 @@ const isGreetingOnly = computed(
 );
 const starters = computed(() => (character.value?.starters || []).filter(Boolean));
 const showSuggestions = computed(
-  () => !pending.value && !failed.value && isGreetingOnly.value && starters.value.length > 0,
+  () =>
+    !readOnly.value &&
+    !pending.value &&
+    !failed.value &&
+    isGreetingOnly.value &&
+    starters.value.length > 0,
 );
+
+const sessionId = computed(() => chatStore.sessionIdOf(characterId.value));
+const canSave = computed(
+  () =>
+    chatStore.serverMode &&
+    Boolean(sessionId.value) &&
+    Boolean(session.value) &&
+    !pending.value,
+);
+const saveDisabledReason = computed(() => {
+  if (!chatStore.serverMode) return '当前为本地模式，剧情与云端存档不可用';
+  if (pending.value) return '等待回复结束后再保存';
+  if (!session.value || !sessionId.value) return '当前没有可保存的会话';
+  return '';
+});
+const defaultSaveName = computed(() =>
+  buildDefaultSaveName({
+    characterName: character.value?.name || '',
+    chapterTitle: session.value?.currentChapter?.title || '',
+    endingTitle: session.value?.ending?.title || '',
+    ended: sessionStatus.value === 'ended',
+  }),
+);
+const saveMessageCount = computed(() => messages.value.length);
+const warningText = computed(() => chatStore.storageWarning || chatStore.serverWarning);
 
 const chapter = computed(() => {
   const index = characterStore.list.findIndex((item) => item.id === characterId.value);
@@ -91,6 +143,8 @@ const showError = computed(
 const statusText = computed(() => {
   if (pending.value) return isStreaming.value ? '正在回应…' : '正在组织语言…';
   if (failed.value) return failed.value.stopped ? '已停止生成' : '上一条回应未送达';
+  if (sessionStatus.value === 'archived') return '这段故事已归档';
+  if (sessionStatus.value === 'ended') return '这段故事已经落幕';
   if (hasReal.value) return '正在倾听你的每一句话';
   return '等待你的第一句话';
 });
@@ -229,6 +283,20 @@ function jumpToBottom() {
 
 /* ---------------- 数据加载 ---------------- */
 
+function connectServerInBackground() {
+  // 服务端连接在后台进行，不阻塞首屏；连接完成后如果仍停留在底部则再对齐一次
+  Promise.resolve(chatStore.initServer())
+    .then((ok) => {
+      if (!ok || unmounted || !stickToBottom.value) return;
+      nextTick(() => {
+        if (!unmounted && stickToBottom.value) scheduleScroll({ smooth: false });
+      });
+    })
+    .catch(() => {
+      // initServer 内部已处理错误并回退本地模式
+    });
+}
+
 async function init() {
   await characterStore.load();
   if (!characterStore.loaded) return;
@@ -241,6 +309,7 @@ async function init() {
   stickToBottom.value = true;
   showScrollButton.value = false;
   scheduleScroll({ smooth: false });
+  connectServerInBackground();
 }
 
 async function retryLoad() {
@@ -255,6 +324,7 @@ async function retryLoad() {
   stickToBottom.value = true;
   showScrollButton.value = false;
   scheduleScroll({ smooth: false });
+  connectServerInBackground();
 }
 
 /* ---------------- 交互 ---------------- */
@@ -262,7 +332,7 @@ async function retryLoad() {
 async function onSend(text) {
   const id = characterId.value;
   const current = slot.value;
-  if (!id || !current || current.pending) return;
+  if (!id || !current || current.pending || readOnly.value) return;
   if (typeof text !== 'string' || !text.trim()) return;
   stickToBottom.value = true;
   await chatStore.send(id, text);
@@ -276,7 +346,7 @@ function onDraft(text) {
 
 async function onRetry() {
   const id = characterId.value;
-  if (!id || pending.value || !slot.value?.failed) return;
+  if (!id || pending.value || readOnly.value || !slot.value?.failed) return;
   stickToBottom.value = true;
   await chatStore.retry(id);
   composerRef.value?.focus();
@@ -297,28 +367,73 @@ function goBack() {
   router.push({ name: 'select' });
 }
 
+function onArchive() {
+  router.push({ name: 'archive' });
+}
+
 function openDialog(type) {
-  if (!character.value || pending.value) return;
+  if (!character.value || pending.value || dialogBusy.value) return;
   if (type === 'clear' && !hasAny.value) return;
   if (type === 'new' && !hasReal.value) return;
   dialog.value = { open: true, type };
 }
 
 function closeDialog() {
+  if (dialogBusy.value) return;
   dialog.value = { open: false, type: '' };
 }
 
 async function confirmDialog() {
   const type = dialog.value.type;
   const id = characterId.value;
-  if (!type || !id || pending.value) return;
-  if (type === 'clear') chatStore.clear(id);
-  else if (type === 'new') chatStore.startNew(id);
-  closeDialog();
-  stickToBottom.value = true;
-  await nextTick();
-  scheduleScroll({ smooth: false });
-  composerRef.value?.focus();
+  if (!type || !id || pending.value || dialogBusy.value) return;
+  dialogBusy.value = true;
+  try {
+    let ok;
+    if (type === 'clear') ok = await chatStore.clear(id);
+    else if (type === 'new') ok = await chatStore.startNew(id);
+    if (ok === false) {
+      toast.error(chatStore.serverWarning || '操作没有成功，请稍后再试。');
+      return;
+    }
+    closeDialog();
+    stickToBottom.value = true;
+    await nextTick();
+    scheduleScroll({ smooth: false });
+    composerRef.value?.focus();
+  } catch (error) {
+    toast.error(toApiError(error).message);
+  } finally {
+    dialogBusy.value = false;
+  }
+}
+
+function openSave() {
+  if (!canSave.value) return;
+  saveError.value = '';
+  saveOpen.value = true;
+}
+
+function closeSave() {
+  if (saveBusy.value) return;
+  saveOpen.value = false;
+  saveError.value = '';
+}
+
+async function submitSave({ name, note }) {
+  const id = characterId.value;
+  if (!id || saveBusy.value) return;
+  saveBusy.value = true;
+  saveError.value = '';
+  try {
+    const summary = await chatStore.saveCurrent(id, name, note);
+    toast.success(`已保存「${summary?.name || name}」`);
+    saveOpen.value = false;
+  } catch (error) {
+    saveError.value = toApiError(error).message;
+  } finally {
+    saveBusy.value = false;
+  }
 }
 
 /* ---------------- 监听 ---------------- */
@@ -329,6 +444,8 @@ watch(
     if (!next) return;
     document.title = `${next.name} · ${SITE_TITLE}`;
     dialog.value = { open: false, type: '' };
+    saveOpen.value = false;
+    saveError.value = '';
     // 切换角色时先刷新旧角色缓冲并取消上一角色的待执行滚动
     chatStore.flushStreaming();
     cancelScheduledScroll();
@@ -442,6 +559,7 @@ onUnmounted(() => {
         :conversations="chatStore.conversations"
         @select="onSelect"
         @back="goBack"
+        @archive="onArchive"
       />
 
       <main class="chat-main" :class="{ 'is-stage-collapsed': stageCollapsed }">
@@ -481,8 +599,19 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
+                  class="head-btn head-btn--accent"
+                  :disabled="!canSave"
+                  aria-label="存档"
+                  :title="canSave ? '把当前故事保存为手动存档' : saveDisabledReason"
+                  @click="openSave"
+                >
+                  <AppIcon name="save" :size="14" />
+                  <span>存档</span>
+                </button>
+                <button
+                  type="button"
                   class="head-btn"
-                  :disabled="pending || !hasReal"
+                  :disabled="pending || dialogBusy || !hasReal"
                   aria-label="新对话"
                   :title="hasReal ? '结束当前篇章，回到最初的问候' : '当前已经是新对话'"
                   @click="openDialog('new')"
@@ -493,7 +622,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="head-btn head-btn--danger"
-                  :disabled="pending || !hasAny"
+                  :disabled="pending || dialogBusy || !hasAny"
                   aria-label="清空记录"
                   :title="hasAny ? '清空与该角色的全部记录' : '暂无可清空的记录'"
                   @click="openDialog('clear')"
@@ -505,9 +634,9 @@ onUnmounted(() => {
             </div>
           </header>
 
-          <p v-if="chatStore.storageWarning" class="dialogue__warning" role="status">
+          <p v-if="warningText" class="dialogue__warning" role="status">
             <AppIcon name="alert" :size="14" />
-            <span>{{ chatStore.storageWarning }}</span>
+            <span>{{ warningText }}</span>
           </p>
 
           <div class="dialogue__body">
@@ -602,7 +731,34 @@ onUnmounted(() => {
             </Transition>
           </div>
 
+          <div v-if="readOnly" class="readonly-bar" role="status">
+            <div class="readonly-bar__info">
+              <span class="readonly-bar__icon" aria-hidden="true">
+                <AppIcon :name="sessionStatus === 'ended' ? 'sparkles' : 'archive'" :size="17" />
+              </span>
+              <div class="readonly-bar__text">
+                <p class="readonly-bar__title">{{ readOnlyTitle }}</p>
+                <p class="readonly-bar__hint">{{ readOnlyHint }}</p>
+              </div>
+            </div>
+            <div class="readonly-bar__actions">
+              <button type="button" class="state-btn" @click="onArchive">
+                <AppIcon name="archive" :size="15" />
+                <span>故事档案</span>
+              </button>
+              <button
+                type="button"
+                class="state-btn state-btn--primary"
+                :disabled="dialogBusy || !hasReal"
+                @click="openDialog('new')"
+              >
+                <AppIcon name="plus" :size="15" />
+                <span>开始新故事</span>
+              </button>
+            </div>
+          </div>
           <ChatComposer
+            v-else
             ref="composerRef"
             :character="character"
             :draft="draft"
@@ -621,9 +777,19 @@ onUnmounted(() => {
       :message="dialogContent.message"
       :confirm-label="dialogContent.confirmLabel"
       :danger="dialogContent.danger"
-      :busy="pending"
+      :busy="pending || dialogBusy"
       @confirm="confirmDialog"
       @cancel="closeDialog"
+    />
+
+    <SaveDialog
+      :open="saveOpen"
+      :default-name="defaultSaveName"
+      :message-count="saveMessageCount"
+      :busy="saveBusy"
+      :error="saveError"
+      @submit="submitSave"
+      @cancel="closeSave"
     />
   </div>
 </template>
@@ -848,6 +1014,18 @@ onUnmounted(() => {
   color: #ffd9d3;
   border-color: rgba(255, 150, 138, 0.5);
   background: rgba(120, 34, 30, 0.42);
+}
+
+.head-btn--accent {
+  color: var(--accent-strong);
+  border-color: rgba(var(--accent-rgb), 0.3);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+
+.head-btn--accent:hover:not(:disabled) {
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: rgba(var(--accent-rgb), 0.5);
 }
 
 .dialogue__warning {
@@ -1208,9 +1386,78 @@ onUnmounted(() => {
     background 0.2s ease;
 }
 
-.state-btn:hover {
+.state-btn:hover:not(:disabled) {
   transform: translateY(-1px);
   background: rgba(255, 255, 255, 0.12);
+}
+
+.state-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------------- 只读状态（已结束 / 已归档） ---------------- */
+.readonly-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 22px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 8, 20, 0.28);
+}
+
+.readonly-bar__info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.readonly-bar__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--accent-strong);
+  background: rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+}
+
+.readonly-bar__text {
+  min-width: 0;
+}
+
+.readonly-bar__title {
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #fbf6ff;
+}
+
+.readonly-bar__hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-faint);
+}
+
+.readonly-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.readonly-bar__actions .state-btn {
+  height: 36px;
+  padding: 0 15px;
+  font-size: 12.5px;
 }
 
 .state-btn--primary {
@@ -1310,6 +1557,16 @@ onUnmounted(() => {
   .dialogue__warning {
     padding: 7px 14px;
     font-size: 11.5px;
+  }
+
+  .readonly-bar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .readonly-bar__actions .state-btn {
+    height: 34px;
+    padding: 0 13px;
   }
 
   .dialogue__scroll {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { LIMITS } from './limits.js';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(currentDir, '../..');
@@ -38,6 +39,19 @@ function parseOrigins(value) {
   return origins.length > 0 ? origins : DEFAULT_CORS_ORIGINS.split(',');
 }
 
+function toBool(value, fallback = true) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const normalized = String(value).trim().toLowerCase();
+  if (['false', '0', 'off', 'no'].includes(normalized)) return false;
+  if (['true', '1', 'on', 'yes'].includes(normalized)) return true;
+  return fallback;
+}
+
+function resolveDataDir(value) {
+  const raw = String(value ?? '').trim() || './data';
+  return path.resolve(backendRoot, raw);
+}
+
 /**
  * 从环境变量读取配置。测试时可传入自定义 env 对象。
  * 注意：apiKey 只允许在服务端使用，绝不能返回给客户端。
@@ -54,6 +68,40 @@ export function loadConfig(env = process.env) {
     corsOrigins: parseOrigins(env.CORS_ORIGINS),
     rateLimitWindowMs: toInt(env.RATE_LIMIT_WINDOW_MS, 60000, { min: 1000, max: 3600000 }),
     rateLimitMaxRequests: toInt(env.RATE_LIMIT_MAX_REQUESTS, 20, { min: 1, max: 10000 }),
+
+    // ---- 会话与存档（Phase 0 / Phase 1） ----
+    dataDir: resolveDataDir(env.DATA_DIR),
+    playerStore: String(env.PLAYER_STORE ?? '').trim().toLowerCase() === 'memory' ? 'memory' : 'file',
+    maxSessionsPerPlayer: toInt(env.MAX_SESSIONS_PER_PLAYER, LIMITS.MAX_SESSIONS_PER_PLAYER, {
+      min: 1,
+      max: 200,
+    }),
+    maxSavesPerPlayer: toInt(env.MAX_SAVES_PER_PLAYER, LIMITS.MAX_SAVES_PER_PLAYER, {
+      min: 1,
+      max: 200,
+    }),
+    maxSessionMessages: toInt(env.MAX_SESSION_MESSAGES, LIMITS.MAX_SESSION_MESSAGES, {
+      min: 10,
+      max: 10000,
+    }),
+    sessionTitleMaxLength: toInt(
+      env.SESSION_TITLE_MAX_LENGTH,
+      LIMITS.SESSION_TITLE_MAX_LENGTH,
+      { min: 1, max: 200 },
+    ),
+    migrationBodyLimit: String(env.MIGRATION_BODY_LIMIT ?? '').trim() || '2mb',
+    importBodyLimit: '2mb',
+    playerChatRateLimitMax: toInt(env.PLAYER_CHAT_RATE_LIMIT_MAX, 30, { min: 1, max: 10000 }),
+    afterstoryEnabled: toBool(env.AFTERSTORY_ENABLED, true),
+    maxAfterstoryMessages: toInt(
+      env.MAX_AFTERSTORY_MESSAGES,
+      LIMITS.MAX_AFTERSTORY_MESSAGES,
+      { min: 1, max: 5000 },
+    ),
+    afterstoryTtlHours: toInt(env.AFTERSTORY_TTL_HOURS, LIMITS.AFTERSTORY_TTL_HOURS, {
+      min: 1,
+      max: 720,
+    }),
   };
 }
 

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { FALLBACK_ERROR_MESSAGE, REQUEST_TIMEOUT_MS } from '@/config/constants';
+import { getPlayerId } from '@/utils/playerId';
 
 /**
  * 统一的 HTTP 客户端：只访问本站后端 /api，不包含任何模型供应商地址或密钥。
@@ -9,6 +10,19 @@ const http = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
   timeout: REQUEST_TIMEOUT_MS,
   headers: { 'Content-Type': 'application/json' },
+});
+
+// 所有请求默认携带本机玩家标识（隔离数据用，不是鉴权凭据）
+http.interceptors.request.use((config) => {
+  const headers = config.headers || {};
+  const playerId = getPlayerId();
+  if (typeof headers.set === 'function') {
+    headers.set('X-Player-Id', playerId);
+  } else {
+    headers['X-Player-Id'] = playerId;
+  }
+  config.headers = headers;
+  return config;
 });
 
 /** 面向用户的错误对象：只携带可安全展示的文案与重试提示 */

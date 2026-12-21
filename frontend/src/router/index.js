@@ -15,6 +15,24 @@ const routes = [
     meta: { title: `对话中 · ${SITE_TITLE}` },
   },
   {
+    path: '/archive',
+    name: 'archive',
+    component: () => import('@/views/ArchiveView.vue'),
+    meta: { title: `故事档案 · ${SITE_TITLE}` },
+  },
+  {
+    path: '/archive/sessions/:id',
+    name: 'archive-session',
+    component: () => import('@/views/ArchiveReviewView.vue'),
+    meta: { title: `会话回顾 · ${SITE_TITLE}` },
+  },
+  {
+    path: '/archive/saves/:id',
+    name: 'archive-save',
+    component: () => import('@/views/ArchiveReviewView.vue'),
+    meta: { title: `存档回顾 · ${SITE_TITLE}` },
+  },
+  {
     path: '/:pathMatch(.*)*',
     redirect: '/',
   },

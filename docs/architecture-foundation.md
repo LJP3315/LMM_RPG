@@ -829,19 +829,19 @@ X-Player-Id: <uuid>
 
 ## 13. 实施清单（Phase 0）
 
-- [ ] `backend/src/storage/playerStore.js`：文件/内存实现、锁、原子写
-- [ ] `backend/src/services/sessionService.js`：创建、复用、归档、追加消息、状态更新
-- [ ] `backend/src/middleware/player.js`：读取并校验 `X-Player-Id`
-- [ ] `backend/src/routes/player.js`、`sessions.js`
-- [ ] `backend/src/routes/migrate.js`
-- [ ] `backend/src/services/promptBuilder.js`：system prompt 组装、历史窗口
-- [ ] `POST /api/chat` 接入 `sessionId` / `clientMessageId`
-- [ ] SSE 扩展：`story` 事件、`done` 字段、半截回复落库
-- [ ] 配置项、`.gitignore`、README 更新
-- [ ] 后端测试 + 前端请求层与 store 改造
-- [ ] 旧 localStorage 迁移
+- [x] `backend/src/storage/playerStore.js`：文件/内存实现、锁、原子写
+- [x] `backend/src/services/sessionService.js`：创建、复用、归档、追加消息、状态更新
+- [x] `backend/src/middleware/player.js`：读取并校验 `X-Player-Id`
+- [x] `backend/src/routes/player.js`、`sessions.js`
+- [x] `backend/src/routes/migrate.js`
+- [x] `backend/src/services/promptBuilder.js`：system prompt 组装、历史窗口
+- [x] `POST /api/chat` 接入 `sessionId` / `clientMessageId`
+- [x] SSE 扩展：`done` 字段、半截回复落库；`story` 事件协议与前端解析已预留（Phase 3 起实际推送）
+- [x] 配置项、`.gitignore`、README 更新
+- [x] 后端测试 + 前端请求层与 store 改造
+- [x] 旧 localStorage 迁移
 
-> 后日谈接口、存储方法与前端页面的完整实施清单见 [04-afterstory.md](04-afterstory.md) 第 13 节（Phase 3.5）；本阶段只需在 `playerStore` 接口中预留后日谈方法，文件实现可随 Phase 3.5 一起完成。
+> 后日谈接口、存储方法与前端页面的完整实施清单见 [04-afterstory.md](04-afterstory.md) 第 14 节（Phase 3.5）；`playerStore` 的后日谈方法（含文件实现）已在 Phase 0 一并完成，Phase 3.5 只需补齐服务、路由与前端。
 
 ---
 
@@ -852,3 +852,98 @@ X-Player-Id: <uuid>
 3. 是否需要“继续上次会话”之外的显式会话列表？当前设计默认每个角色一个 active，历史会话在档案页查看。
 4. 迁移是否要在服务端保留原始 localStorage 数据备份？当前只在客户端保留。
 5. 后日谈是否也应允许从档案页的“结局存档”直接进入，而不仅是从已结束会话进入？当前只支持后者，避免存档被隐式转换成会话。
+
+---
+
+## 15. 实现备注（Phase 0）
+
+> 状态：已实现并通过自动化测试（后端 102 项、前端 270 项，含 Phase 1 测试；见根目录 README「测试」）。本节记录落地细节，供 Phase 2/3/3.5 衔接。
+
+### 15.1 存储层
+
+- `backend/src/storage/playerStore.js` 提供 `createFilePlayerStore({ dataDir, logger })` 与 `createMemoryPlayerStore()` 两个接口一致的实现；`PLAYER_STORE=memory` 时使用内存实现（测试与临时演示用），默认 `file`。
+- 目录结构：`<DATA_DIR>/players/<playerId>/`，内含 `player.json`（索引）、`sessions/<sessionId>.json`、`saves/<saveId>.json`、`afterstory/<afterstoryId>.json`。`DATA_DIR` 默认 `./data`（相对 `backend/` 解析），`backend/data/` 已加入 `.gitignore`。
+- 并发控制：按玩家粒度的进程内串行锁（`withPlayerLock`，基于 `AsyncLocalStorage`，可重入），同一玩家的写操作排队执行，不同玩家互不阻塞；沿用单实例部署假设。
+- 原子写：先写同目录临时文件 → `fsync` → `rename` 覆盖目标，失败时清理临时文件（`fsync` 失败只告警）。读取时 `ENOENT` 返回 `null`，JSON 解析失败映射为 `500 STORE_CORRUPTED`，其他读写错误映射为 `500 STORE_ERROR`。
+- 索引 `player.json`：`{ schemaVersion: 1, playerId, createdAt, updatedAt, lastCharacterId, migration: { localImportedAt }, sessions: [], saves: [] }`；会话与存档摘要随写操作同步更新，列表接口只读索引，不逐个打开文件。
+- 所有权校验：`writeSession` / `writeSave` / `writeAfterstory` 校验文档内 `playerId` 与路径归属一致，不一致返回 `400 VALIDATION_ERROR`；所有服务只从 `req.playerId` 推导路径，不信任请求体里的 `playerId`。
+- 路径安全：所有 ID 先经 `backend/src/utils/ids.js` 的正则校验（`ses_` / `sav_` / `aft_` / `msg_` 等）再拼接路径。
+- 日志脱敏：日志中的玩家目录只打印 `playerId` 前 8 位，不打印消息内容。
+- 后日谈存储方法（`readAfterstory` / `writeAfterstory` / `deleteAfterstory` / `deleteAfterstoryBySource` / `listAfterstory`）与 `deleteSession` 级联删除同源后日谈文件已在 Phase 0 一并实现（文件与内存实现均有），供 Phase 3.5 直接使用。
+
+### 15.2 玩家身份与中间件
+
+- `backend/src/middleware/player.js`：`requirePlayerId` 读取 `X-Player-Id`，去除首尾空白并转小写后按 UUID 正则校验；缺失或非法返回 `400 INVALID_PLAYER_ID`（不可重试）。`/api/player`、`/api/sessions`、`/api/migrate`、`/api/saves` 全部挂载该中间件。
+- `POST /api/chat` 不强制要求 `X-Player-Id`：不带 `sessionId` 的旧版无状态请求保持兼容；携带 `sessionId` 时按会话模式处理，缺少或非法玩家标识返回 `400 INVALID_PLAYER_ID`。
+- CORS `allowedHeaders` 增加 `X-Player-Id`，`methods` 增加 `PATCH`。
+- `GET /api/player` 返回索引摘要（`playerId`、`createdAt`、`lastCharacterId`、`sessions`、`saves`、`migration`），不包含服务器路径；`DELETE /api/player` 要求请求体 `{ "confirm": "DELETE" }`，否则 `400 VALIDATION_ERROR`，玩家不存在返回 `404 PLAYER_NOT_FOUND`，成功返回 `204`。
+
+### 15.3 会话模型与服务
+
+- `backend/src/services/sessionModel.js`：会话 `schemaVersion: 1`；`memory`、`story`、`stats` 默认值集中在此（`createDefaultMemory` / `createDefaultStory(characterId)` / `createDefaultStats`），`ensureSessionShape` 兼容缺少字段的文档。消息 `kind` 为 `greeting` / `normal`，问候语不计入 `stats` 与 `preview`。
+- ID 格式：会话 `ses_<uuid>`、消息 `msg_<uuid>`、存档 `sav_<uuid>`、后日谈 `aft_<uuid>`（`backend/src/utils/ids.js`）。
+- `createOrReuseSession`：请求体 `{ characterId, title?, reuseActive? }`。默认 `reuseActive: true`：存在该角色 `active` 会话时直接复用并返回 `200`（`created: false`）；`reuseActive: false` 时把旧 `active` 归档为 `archived` 并新建会话返回 `201`（`created: true`）。标题默认 `与<角色名>的故事`，最长 40 字；`characterId` 缺失/不存在返回 `400 VALIDATION_ERROR`；会话数达到 `MAX_SESSIONS_PER_PLAYER` 返回 `409 SESSION_LIMIT_REACHED`。索引中存在摘要但文件丢失时会清理脏摘要并按无 active 会话处理。
+- `listSessions(playerId, { characterId, status })`：按 `updatedAt` 倒序、再按 `createdAt` 倒序；`status` 非法返回 `400 VALIDATION_ERROR`；摘要额外带 `source` 与 `chapterTitle`。
+- `getSession` 返回装饰后的完整会话：附带公开角色档案 `character`、`currentChapter`、`activeQuest`、`ending`；`getSessionMessages({ limit, before })` 默认 50、最大 200，返回 `{ messages, hasMore, nextBefore }`（`before` 为消息 ID，找不到返回 `400 VALIDATION_ERROR`）。
+- `getSessionStory` 返回 `{ state, chapter, quest, completedQuests, ending, log }`，`state` 含 `chapterId`、`affinity`、`affinityBand`、`activeQuestId`、`completedQuestIds`、`endingId`、`totalUserTurns`，`log` 只返回最近 `MAX_STORY_LOG` 条。
+- `PATCH /api/sessions/:sessionId` 仅支持 `title`（非空、截断到 40 字）与 `status: 'archived'`（只允许归档，不能手动设为 `ended`）；没有可更新字段返回 `400 VALIDATION_ERROR`；返回装饰后的会话。
+- `appendUserMessage`：校验内容非空、`clientMessageId` 1–64 字符、角色匹配、会话状态为 `active`（否则 `409 SESSION_ARCHIVED` / `SESSION_ENDED`）。以 `clientMessageId` 幂等：重复提交返回已有用户消息与 `duplicate: true`，若已有完整助手回复则附带 `existingAssistant`，若上一轮助手回复被中断则附带 `interruptedAssistant`。消息总数超过 `MAX_SESSION_MESSAGES`（默认 1000，按「已有消息 + 2」预留一轮）返回 `409 SESSION_FULL`。
+- `appendAssistantMessage`：支持 `interrupted` 标记与 `replaceMessageId`（重试时原地替换被中断的半截回复，不新增消息）。
+- 会话状态：`active` / `ended` / `archived`；`ended` 与 `archived` 会话只读，前端显示只读条并可前往档案页回顾或开始新故事。
+
+### 15.4 聊天链路与 SSE
+
+- `POST /api/chat` 在原有字段上新增可选的 `sessionId` 与 `clientMessageId`。校验在 `backend/src/validation/chat.js`：`sessionId` 须匹配 `ses_` 模式（`aft_` 前缀在 Phase 0 返回 `404 AFTERSTORY_NOT_FOUND`，`AFTERSTORY_ENABLED=false` 时返回 `404 AFTERSTORY_DISABLED`），否则 `400 INVALID_SESSION_ID`；会话模式必须带 `clientMessageId`（1–64 字符），并忽略客户端 `history`（服务端消息为唯一事实源）。
+- Prompt 由 `backend/src/services/promptBuilder.js` 的 `buildPrompt` 组装：角色 `systemPrompt` + 记忆段（Phase 2 前恒为空）+ 剧情段（当前仅章节/关系/任务占位）+ `STORY_RULES` / `OUTPUT_RULES`；历史窗口取服务端最近 40 条 / 12000 字，排除问候语、当前消息与被替换的中断回复。后日谈模式（`mode: 'afterstory'`）与 `renderAfterstorySection` 已就位，供 Phase 3.5 调用。
+- 会话模式 SSE：`delta` 事件与旧版一致；`done` 事件 data 为 `{ reply, sessionId, userMessageId, assistantMessageId, state, story }`（非流式 JSON 响应为 `{ success: true, ...同一负载 }`）。`story` 当前恒为 `[]`；前端 `streamChatMessage` 的 `onStory` 回调与事件解析已预留，Phase 3 起推送 `story` 事件。
+- 中断落库：客户端断开（停止/关闭页面）时，把已生成的非空部分以 `interrupted: true` 写入会话（失败只记日志）；重试时同一 `clientMessageId` 复用用户消息，并通过 `replaceMessageId` 替换半截回复。
+- 空回复：与旧版一致发送 `error` 事件 `EMPTY_REPLY`，不写入助手消息，用户消息保留（前端重试复用同一 `clientMessageId`）。
+- 持久化失败：返回 `error` 事件（`AppError` 或 `500 STORE_ERROR`「回复保存失败，请稍后重试。」）。
+- 并发保护：`backend/src/services/busyTracker.js` 以 `sessionId` 为键的内存集合保证同一会话同一时间只有一条生成；占用中返回 `409 SESSION_BUSY`（`retryable: true`）。
+- 限流：保留按 IP 的固定窗口限流（`RATE_LIMIT_MAX_REQUESTS`，默认 20）；带 `X-Player-Id` 的请求额外按玩家限流（`PLAYER_CHAT_RATE_LIMIT_MAX`，默认 30），键为 `player:<小写 playerId>`。
+- 幂等命中已有完整回复时不调用模型：流式返回一个 `delta`（完整回复）+ `done`，非流式直接返回 JSON。
+
+### 15.5 旧数据迁移
+
+- `POST /api/migrate/local`（`backend/src/services/migrationService.js`）：请求体 `{ version: 1, conversations: { [characterId]: { messages, lastActiveTime } } }`，使用独立的 2 MB body 解析器。每个玩家只迁移一次：索引 `migration.localImportedAt` 记录完成时间，重复调用返回 `{ alreadyImported: true, importedAt }`，不重复导入。
+- 迁移规则：只为有非问候消息的角色创建会话；该角色已有 `active` 会话、未知角色、槽位非法、会话数达上限时跳过并计入 `skipped`；消息仅保留 `user` / `assistant` 角色、内容截断到 2000 字、空内容丢弃；`isGreeting` 标记为 `kind: 'greeting'`，`stopped` 标记为 `interrupted: true`；超过 1000 条时保留最后 1000 条；`createdAt` 取首条消息时间，`updatedAt` 优先取合法 `lastActiveTime`；`source: 'local-import'`，标题 `与<角色名>的故事`。返回 `{ imported, skipped, sessions }`。
+- 前端在 `chatStore` 初始化时（`_maybeMigrateLocal`）读取 `localStorage["echoes.conversations.v1"]`，在服务端 `migration.localImportedAt === null` 且存在旧数据时自动调用迁移，成功后写入 `echoes.migratedAt.v1`；旧 key 保留不删除；迁移失败时显示合并后的本地模式警告并在下次进入时重试。
+
+### 15.6 配置项
+
+`backend/src/config/env.js` 与 `.env.example` 新增：`DATA_DIR`（默认 `./data`）、`PLAYER_STORE`（`file` / `memory`）、`PLAYER_CHAT_RATE_LIMIT_MAX`（默认 30）、`MAX_SESSIONS_PER_PLAYER`（默认 20）、`MAX_SAVES_PER_PLAYER`（默认 20）、`MAX_SESSION_MESSAGES`（默认 1000）、`SESSION_TITLE_MAX_LENGTH`（默认 40）、`MIGRATION_BODY_LIMIT`（默认 `2mb`）；以及为 Phase 3.5 预留的 `AFTERSTORY_ENABLED`（默认 `true`）、`MAX_AFTERSTORY_MESSAGES`（默认 200）、`AFTERSTORY_TTL_HOURS`（默认 24）。上限常量集中在 `backend/src/config/limits.js`，前端对应常量在 `frontend/src/config/constants.js`。
+
+### 15.7 前端
+
+- 身份：`frontend/src/utils/playerId.js` 首次访问时生成 UUID v4 并写入 `localStorage["echoes.playerId.v1"]`；`api/http.js` 请求拦截器为所有请求附加 `X-Player-Id`；`ApiError` 保留 `code` / `status` / `retryable`。
+- `stores/chat.js` 改为服务端会话模式：进入对话页/选角页时 `initServer()` 连接或创建该角色的会话（`reuseActive: true`），刷新后从服务端恢复消息；发送时带 `sessionId` + `clientMessageId`，重试复用同一 `clientMessageId`；`stop` 保留已展示内容并由服务端落库半截回复；`startNew` 调用 `POST /api/sessions { reuseActive: false }`；`saveCurrent` 保存当前会话为手动存档。`sessionEpochs` 机制丢弃过期的后台会话连接/新建结果，避免快速切换角色时串会话。
+- 服务端不可用（网络错误、`STORE_ERROR` 等）时回退到原有 `localStorage` 本地模式并显示警告「当前为本地模式，剧情与云端存档不可用」；旧版本地存储与本地模式逻辑保留。
+- 新增 `stores/toast.js` + `AppToast.vue` 全局提示；`stores/archive.js` 管理档案页数据与存档操作（见 [03-save-system.md](03-save-system.md) 第 14 节）。
+- 测试：未引入 jsdom / `@vue/test-utils`，前端测试只覆盖纯逻辑与 store（`api/`、`stores/`、`utils/`、`config/`），`.vue` 单文件组件通过 `npm run build` 验证可编译打包。
+
+### 15.8 第 14 节开放问题的当前处理
+
+1. 未引入 `X-Player-Token`，接受演示级安全；
+2. 会话达到 1000 条时拒绝继续并返回 `409 SESSION_FULL`；
+3. 未提供独立会话列表页，历史会话在档案页查看；
+4. 迁移不在服务端保留原始 `localStorage` 备份（客户端保留旧 key）；
+5. 后日谈入口留待 Phase 3.5。
+
+---
+
+## 16. 与设计的差异（Phase 0）
+
+| 设计 | 实际实现 | 说明 |
+| --- | --- | --- |
+| 第 13 节备注：后日谈存储方法的文件实现可随 Phase 3.5 一起完成 | Phase 0 已完整实现后日谈文件的读写/删除/按源删除/列表，`deleteSession` 同时级联删除同源后日谈 | 接口一次定型，Phase 3.5 只需新增 `afterstoryService`、路由与前端 |
+| 第 6 章未明确 `POST /api/sessions` 状态码 | 复用已有 active 会话返回 `200`（`created: false`），新建返回 `201`（`created: true`），响应体均为装饰后的会话对象 | 便于前端区分是否新建 |
+| 第 6 章 `PATCH /api/sessions/:sessionId` 只列了重命名/归档 | 返回装饰后的完整会话对象；`status` 只允许改为 `archived`，不能手动设为 `ended` | `ended` 只由结局流程产生 |
+| 第 6 章 `GET /api/sessions` 摘要字段 | 额外返回 `source`、`chapterTitle` | 档案页展示来源与章节 |
+| 第 6.4 节错误码表 | 新增 `SESSION_FULL`（409）、`AFTERSTORY_DISABLED`（404）、`PLAYER_NOT_FOUND`（404）；会话/角色校验使用 `VALIDATION_ERROR` | 见 `backend/src/utils/ids.js`、`routes/chat.js`、`services/sessionService.js` |
+| 第 7 章 SSE `story` 事件 | 协议字段与前端 `onStory` 已预留，但 Phase 0/1 不发送；`done.story` 恒为 `[]` | 剧情引擎在 Phase 3 实现 |
+| 第 8 章前端改造 | 保留本地模式作为服务端不可用时的降级路径，并在界面提示 | 兼容离线/纯前端演示 |
+| 第 9 章配置项 | 新增 `MIGRATION_BODY_LIMIT`（默认 `2mb`）与 `PLAYER_CHAT_RATE_LIMIT_MAX`（默认 30）；后日谈三项配置在 Phase 0 即加入 `.env.example` | 与导入接口的 2 MB 上限保持一致 |
+| 第 10 章旧数据迁移 | 迁移在 `chatStore` 初始化时自动触发，不提供手动入口；`updatedAt` 使用客户端 `lastActiveTime`（非法时回退消息时间） | 满足「无感迁移」 |
+| 第 11 章安全 | `POST /api/chat` 在携带 `X-Player-Id` 时额外按玩家限流；`/api/saves/import` 与 `/api/migrate/local` 使用独立的 2 MB 解析器，其余路由仍为 128kb | 防止单玩家刷爆限流 |
+| 第 6 章 `GET /api/sessions/:id/story` 响应 | 返回 `{ state, chapter, quest, completedQuests, ending, log }`，`log` 最多返回最近 `MAX_STORY_LOG` 条 | 与 02 文档前端约定一致 |
+| 第 12 章测试计划 | 未引入 jsdom / `@vue/test-utils`，组件通过 `vite build` 验证 | 不新增开发依赖 |

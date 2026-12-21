@@ -52,6 +52,7 @@ const isEntering = computed(
   () => Boolean(selectingId.value) && selectingId.value === selected.value?.id,
 );
 const pageVars = computed(() => themeToCssVars(getCharacterTheme(selected.value?.id)));
+const warningText = computed(() => chatStore.storageWarning || chatStore.serverWarning);
 
 watch(
   characters,
@@ -82,7 +83,14 @@ async function loadRoster(force = false) {
   if (characterStore.loaded && Array.isArray(list) && list.length > 0) {
     chatStore.hydrate(list);
     preloadArt(list);
+    // 后台连接服务端并拉取会话摘要；失败时 store 会回退到本地模式并给出警告
+    Promise.resolve(chatStore.initServer()).catch(() => {});
   }
+}
+
+function goArchive() {
+  if (selectingId.value) cancelEnter();
+  router.push({ name: 'archive' });
 }
 
 function prefersReducedMotion() {
@@ -143,6 +151,7 @@ onBeforeUnmount(() => {
         :characters="characters"
         :active-id="selected?.id || ''"
         @select="selectCharacter"
+        @archive="goArchive"
       />
 
       <aside v-else class="sidebar-skeleton" aria-hidden="true">
@@ -208,6 +217,11 @@ onBeforeUnmount(() => {
         </div>
       </main>
     </div>
+
+    <p v-if="warningText" class="select-warning" role="status">
+      <AppIcon name="alert" :size="14" />
+      <span>{{ warningText }}</span>
+    </p>
   </div>
 </template>
 
@@ -238,6 +252,35 @@ onBeforeUnmount(() => {
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
+}
+
+/* ---------- 本地模式 / 会话警告 ---------- */
+.select-warning {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 30;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 196, 128, 0.32);
+  background: rgba(38, 26, 16, 0.86);
+  box-shadow: 0 16px 36px -20px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffe2bd;
+  font-size: 12px;
+  line-height: 1.6;
+  transform: translateX(-50%);
+}
+
+.select-warning :deep(svg) {
+  flex: none;
+  margin-top: 2px;
+  color: #ffc47a;
 }
 
 /* ---------- 侧栏骨架屏 ---------- */
