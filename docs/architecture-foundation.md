@@ -1,0 +1,763 @@
+# 会话底座设计（Player / Session / Store）
+
+> 所属：Echoes RPG 化改造
+> 依赖：无
+> 被依赖：长期记忆、剧情引擎、存档系统
+
+---
+
+## 1. 目标
+
+当前后端是**完全无状态**的：每次请求由前端把最近 40 条历史发上来，后端拼上角色 system prompt 调模型，返回结果。这个模式无法支撑记忆、剧情和存档，因为三者都需要一个稳定的“当前故事状态”。
+
+会话底座要解决四件事：
+
+1. 识别“同一个玩家”，但不引入账号系统；
+2. 为每个玩家 + 每个角色维护一个可持久化的会话（消息、记忆、剧情状态）；
+3. 提供统一的存储抽象，保证写入原子性和并发安全；
+4. 扩展聊天接口与 SSE 协议，让服务端成为上下文的事实源，同时保持对旧接口的兼容。
+
+---
+
+## 2. 总体结构
+
+```mermaid
+flowchart TD
+  C[前端] -->|X-Player-Id| R[Express 路由]
+  R --> S[SessionService]
+  S --> P[PlayerStore]
+  P --> FS[(backend/data/players)]
+  S --> CS[ChatService]
+  CS --> L[LLM]
+  S --> M[MemoryService]
+  S --> G[StoryEngine]
+```
+
+分层职责：
+
+| 层 | 职责 | 不做什么 |
+| --- | --- | --- |
+| 路由 | 参数校验、身份读取、HTTP/SSE 编解码 | 不直接读写文件 |
+| SessionService | 会话生命周期、消息追加、状态变更、上限检查 | 不调用模型（聊天编排除外） |
+| PlayerStore | 玩家索引、会话文件、存档文件的读写与锁 | 不关心业务语义 |
+| ChatService | 组装 Prompt、调用模型、流式输出 | 不直接写存储 |
+| MemoryService / StoryEngine | 各自的状态计算 | 通过 SessionService 落库 |
+
+---
+
+## 3. 玩家身份
+
+### 3.1 方案
+
+- 前端首次启动时生成 UUID v4，存入 `localStorage` 的 `echoes.playerId.v1`；
+- 之后所有玩家相关请求都带 `X-Player-Id` 请求头；
+- 后端校验格式后，用该 ID 定位数据；不存在则创建。
+
+```js
+// 前端伪代码
+function getPlayerId() {
+  let id = localStorage.getItem('echoes.playerId.v1');
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem('echoes.playerId.v1', id);
+  }
+  return id;
+}
+```
+
+### 3.2 校验
+
+```text
+PLAYER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+```
+
+不合法时返回 `400 INVALID_PLAYER_ID`。前端收到该错误后重新生成 playerId（旧数据将不可访问，需要提示用户）。
+
+### 3.3 安全边界（必须写进 README）
+
+**`playerId` 是数据隔离标识，不是身份认证。**
+
+- 任何人只要知道某个 playerId，就能读写该玩家的数据；
+- 本课程项目不涉及账号、密码、第三方登录；
+- 不把 playerId 当作权限凭证，不在日志里输出完整 ID（只输出前 8 位）；
+- 如果后续需要真实鉴权，可以在同一请求头之外增加服务端签发的 token，`PlayerStore` 接口不需要改变。
+
+可选加固（不在本期范围）：服务端首次创建玩家时生成 `playerSecret`，仅返回一次，客户端保存；后续请求校验其 SHA-256。注意这仍然无法阻止“先到先得”的抢注，只是提高冒用成本。
+
+---
+
+## 4. 数据模型
+
+所有时间使用 ISO 8601 字符串（UTC），例如 `2026-12-21T10:00:00.000Z`。消息在 API 中同时返回 `createdAt`，前端按本地时区展示。
+
+### 4.1 玩家索引 `player.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "playerId": "8b1c2f7e-4a3d-4f6b-9c21-5d7e8f9a0b1c",
+  "createdAt": "2026-12-21T10:00:00.000Z",
+  "updatedAt": "2026-12-21T10:20:00.000Z",
+  "lastCharacterId": "zhixia",
+  "migration": {
+    "localImportedAt": null
+  },
+  "sessions": [
+    {
+      "id": "ses_6f1a2b3c-...",
+      "characterId": "zhixia",
+      "title": "与林知夏的故事",
+      "status": "active",
+      "createdAt": "2026-12-21T10:00:00.000Z",
+      "updatedAt": "2026-12-21T10:20:00.000Z",
+      "messageCount": 12,
+      "preview": "（把摊开的书轻轻合上……）",
+      "chapterId": "zhixia-ch1",
+      "endingId": null
+    }
+  ],
+  "saves": [
+    {
+      "id": "sav_9d8e7f6a-...",
+      "sessionId": "ses_6f1a2b3c-...",
+      "characterId": "zhixia",
+      "name": "雨夜之后",
+      "kind": "manual",
+      "createdAt": "2026-12-21T10:18:00.000Z",
+      "messageCount": 12,
+      "chapterId": "zhixia-ch1",
+      "endingId": null,
+      "preview": "你说你会再来。"
+    }
+  ]
+}
+```
+
+说明：
+
+- `sessions` / `saves` 只存**摘要**，完整数据在独立文件中；
+- `status`：`active`（进行中）、`ended`（已到结局）、`archived`（已归档/被新会话替换）；
+- 同一角色最多一个 `active` 会话；
+- `preview` 为最后一条消息的前 60 个字符，用于列表展示。
+
+### 4.2 会话文件 `sessions/<sessionId>.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "ses_6f1a2b3c-...",
+  "playerId": "8b1c2f7e-...",
+  "characterId": "zhixia",
+  "title": "与林知夏的故事",
+  "status": "active",
+  "source": "new",
+  "parentSaveId": null,
+  "createdAt": "2026-12-21T10:00:00.000Z",
+  "updatedAt": "2026-12-21T10:20:00.000Z",
+  "messages": [
+    {
+      "id": "msg_...",
+      "role": "assistant",
+      "kind": "greeting",
+      "content": "（把摊开的书轻轻合上……）你来啦。",
+      "createdAt": "2026-12-21T10:00:00.000Z"
+    },
+    {
+      "id": "msg_...",
+      "role": "user",
+      "kind": "normal",
+      "content": "今天有点累。",
+      "createdAt": "2026-12-21T10:01:00.000Z",
+      "clientMessageId": "c_7f3a..."
+    },
+    {
+      "id": "msg_...",
+      "role": "assistant",
+      "kind": "normal",
+      "content": "（把椅子往旁边挪了挪）那就先坐一会儿吧。",
+      "createdAt": "2026-12-21T10:01:05.000Z",
+      "interrupted": false
+    }
+  ],
+  "memory": {
+    "version": 1,
+    "facts": [],
+    "summary": "",
+    "lastExtractedMessageId": null,
+    "lastExtractedAt": null,
+    "turnsSinceExtraction": 0,
+    "consecutiveFailures": 0
+  },
+  "story": {
+    "version": 1,
+    "chapterId": "zhixia-ch1",
+    "affinity": 0,
+    "flags": {},
+    "activeQuestId": null,
+    "completedQuestIds": [],
+    "triggeredEventIds": [],
+    "endingId": null,
+    "userTurnsInChapter": 1,
+    "totalUserTurns": 1,
+    "notes": [],
+    "log": []
+  },
+  "stats": {
+    "userTurns": 1,
+    "assistantTurns": 1,
+    "totalChars": 18
+  }
+}
+```
+
+字段约定：
+
+| 字段 | 说明 |
+| --- | --- |
+| `source` | `new` / `save-load` / `local-import` |
+| `parentSaveId` | 读档建新会话时记录来源存档 |
+| `messages[].kind` | `greeting` / `normal`；问候语只展示，不进入模型上下文和记忆统计 |
+| `messages[].clientMessageId` | 仅用户消息；用于重试幂等 |
+| `messages[].interrupted` | 生成被用户中止或连接断开时保存的半截回复 |
+| `memory` | 见 [01-long-term-memory.md](01-long-term-memory.md) |
+| `story` | 见 [02-story-engine.md](02-story-engine.md) |
+| `stats` | 冗余统计，便于列表展示和调试 |
+
+### 4.3 存档文件 `saves/<saveId>.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "sav_9d8e7f6a-...",
+  "playerId": "8b1c2f7e-...",
+  "sessionId": "ses_6f1a2b3c-...",
+  "characterId": "zhixia",
+  "name": "雨夜之后",
+  "note": "",
+  "createdAt": "2026-12-21T10:18:00.000Z",
+  "snapshot": {
+    "characterId": "zhixia",
+    "messages": [],
+    "memory": {},
+    "story": {},
+    "stats": {}
+  }
+}
+```
+
+存档是**不可变快照**，创建后不允许修改 `snapshot`；只允许重命名和删除。详见 [03-save-system.md](03-save-system.md)。
+
+### 4.4 状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> active: 创建会话
+  active --> active: 对话
+  active --> ended: 触发结局
+  active --> archived: 手动归档 / 被新会话替换
+  ended --> archived: 手动归档
+  archived --> [*]: 删除
+```
+
+约束：
+
+- 只有 `active` 会话可以继续聊天、保存、读档；
+- `ended` 会话只读，但可以被存档、回顾、删除；
+- `archived` 会话只读，可被存档、回顾、删除；
+- 删除是物理删除，需要前端二次确认。
+
+---
+
+## 5. 存储实现
+
+### 5.1 目录结构
+
+```text
+backend/data/                      # DATA_DIR，加入 .gitignore
+  players/
+    <playerId>/
+      player.json                  # 索引（无消息正文）
+      sessions/
+        <sessionId>.json           # 完整会话
+      saves/
+        <saveId>.json              # 完整快照
+```
+
+> 为什么不把全部数据放一个文件：一个会话可达 1000 条消息，存档又是会话的完整副本。合并成一个文件后，每轮对话都要重写数 MB 数据，且单文件损坏会丢失全部内容。拆分为“索引 + 会话 + 存档”后，聊天只写一个会话文件，索引只更新几十字节的摘要。
+
+### 5.2 Store 接口
+
+`backend/src/storage/playerStore.js` 暴露两个实现，测试与生产共用同一接口：
+
+```js
+// 生产
+createFilePlayerStore({ dataDir })
+
+// 测试 / 无持久化演示
+createMemoryPlayerStore()
+```
+
+接口（Promise 化）：
+
+```js
+ensurePlayer(playerId): Promise<PlayerIndex>
+readIndex(playerId): Promise<PlayerIndex | null>
+mutateIndex(playerId, mutator): Promise<PlayerIndex>   // 串行、原子
+readSession(playerId, sessionId): Promise<Session | null>
+writeSession(playerId, session): Promise<void>
+deleteSession(playerId, sessionId): Promise<void>
+readSave(playerId, saveId): Promise<Save | null>
+writeSave(playerId, save): Promise<void>
+deleteSave(playerId, saveId): Promise<void>
+deletePlayer(playerId): Promise<void>
+```
+
+`mutateIndex` 内部完成“加锁 → 读取最新索引 → 执行变更函数 → 原子写入”。所有索引变更（新增会话、更新摘要、新增存档、删除）都必须走它，避免丢更新。
+
+### 5.3 并发与原子写
+
+- **进程内锁**：`Map<playerId, Promise>` 串行化同一玩家的所有写操作；不同玩家互不阻塞。
+- **原子写**：写入同目录的 `<filename>.<random>.tmp`，`fsync` 后 `rename` 覆盖目标文件；`fsync` 失败只记录告警，不回滚。
+- **短锁原则**：聊天过程不持有锁。用户消息落库、助手消息落库、索引更新分别取锁，模型调用期间不阻塞存档列表等只读操作。
+- **单进程假设**：本方案不支持多实例部署。若未来需要，把锁换成文件锁（`proper-lockfile`）或数据库事务即可，接口不变。
+- **损坏处理**：JSON 解析失败返回 `500 STORE_CORRUPTED`，不静默重建；日志记录文件路径。管理员可手动修复或删除该玩家目录。
+
+### 5.4 上限
+
+| 限制 | 值 | 超限行为 |
+| --- | --- | --- |
+| 单玩家会话数 | 20 | `409 SESSION_LIMIT_REACHED`，提示删除旧会话 |
+| 单玩家存档数 | 20 | `409 SAVE_LIMIT_REACHED`，提示删除旧存档 |
+| 单会话消息数（含问候语） | 1000 | `409 SESSION_FULL`，提示存档后开新故事 |
+| 单条消息长度 | 2000 字 | 沿用现有校验 |
+| 会话标题 / 存档名 | 40 字 | 截断或 400 |
+| 存档备注 | 200 字 | 截断 |
+
+上限集中放在 `backend/src/config/limits.js`，便于演示时调整。
+
+---
+
+## 6. API 设计
+
+### 6.1 通用约定
+
+- 所有 `/api/player`、`/api/sessions`、`/api/saves`、`/api/migrate` 请求必须带 `X-Player-Id`；
+- `/api/chat` 带 `sessionId` 时必须带 `X-Player-Id`；不带 `sessionId` 时走旧的无状态路径；
+- 成功响应直接返回资源对象，不额外包 `data`；
+- 错误沿用统一错误中间件，新增错误码见 6.4；
+- 资源不存在或不属于当前玩家，统一返回 `404`，避免泄露其他玩家的数据是否存在。
+
+### 6.2 玩家
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/player` | 获取或创建当前玩家，返回索引摘要 |
+| `DELETE` | `/api/player` | 删除当前玩家全部数据（需 body `{ confirm: "DELETE" }`） |
+
+`GET /api/player` 响应：
+
+```json
+{
+  "playerId": "8b1c2f7e-...",
+  "createdAt": "2026-12-21T10:00:00.000Z",
+  "lastCharacterId": "zhixia",
+  "sessions": [],
+  "saves": [],
+  "migration": { "localImportedAt": null }
+}
+```
+
+### 6.3 会话
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/sessions` | 创建或复用当前角色的 active 会话 |
+| `GET` | `/api/sessions` | 列出会话摘要，可过滤 `characterId`、`status` |
+| `GET` | `/api/sessions/:sessionId` | 获取完整会话 |
+| `GET` | `/api/sessions/:sessionId/messages` | 分页获取消息（回顾长会话） |
+| `GET` | `/api/sessions/:sessionId/story` | 获取剧情状态、章节/任务/结局信息与剧情日志 |
+| `PATCH` | `/api/sessions/:sessionId` | 重命名、归档 |
+| `DELETE` | `/api/sessions/:sessionId` | 删除会话 |
+
+`POST /api/sessions` 请求：
+
+```json
+{
+  "characterId": "zhixia",
+  "reuseActive": true,
+  "title": "与林知夏的故事"
+}
+```
+
+行为：
+
+1. 校验角色存在；
+2. 若该角色已有 `active` 且 `reuseActive !== false`，返回 `200` 和已有会话；
+3. 否则把旧 `active` 置为 `archived`，创建新会话，写入角色问候语（`kind: "greeting"`），返回 `201`。
+
+`GET /api/sessions/:sessionId` 响应即 4.2 的完整结构，另外附带：
+
+```json
+{
+  "character": { "id": "zhixia", "name": "林知夏", "avatar": "..." },
+  "currentChapter": { "id": "zhixia-ch1", "title": "第一章 · 雨季来信", "summary": "雨天，图书馆。知夏似乎藏着一封没有寄出的信。" },
+  "activeQuest": null,
+  "ending": null
+}
+```
+
+`activeQuest` 为 `{ id, title, description }` 或 `null`；`ending` 为 `{ id, title, epilogue }` 或 `null`。
+
+`GET /api/sessions/:sessionId/messages` 参数：
+
+- `before`：消息 ID，返回该消息之前的消息；
+- `limit`：默认 50，最大 200；
+- 响应：`{ "messages": [...], "hasMore": true, "nextBefore": "msg_..." }`。
+
+### 6.4 错误码
+
+| HTTP | code | 场景 |
+| --- | --- | --- |
+| 400 | `INVALID_PLAYER_ID` | 请求头缺失或格式错误 |
+| 400 | `INVALID_SESSION_ID` / `INVALID_SAVE_ID` | ID 格式错误 |
+| 400 | `VALIDATION_ERROR` | 其他参数错误 |
+| 404 | `SESSION_NOT_FOUND` / `SAVE_NOT_FOUND` / `PLAYER_NOT_FOUND` | 资源不存在或不属于当前玩家 |
+| 409 | `SESSION_ARCHIVED` / `SESSION_ENDED` | 对只读会话发消息 |
+| 409 | `SESSION_FULL` | 消息数达到上限 |
+| 409 | `SESSION_LIMIT_REACHED` / `SAVE_LIMIT_REACHED` | 数量达到上限 |
+| 409 | `SESSION_BUSY` | 同一会话已有生成中的请求 |
+| 413 | `PAYLOAD_TOO_LARGE` | 迁移或请求体过大 |
+| 500 | `STORE_ERROR` / `STORE_CORRUPTED` | 存储失败 |
+
+### 6.5 聊天接口
+
+保留 `POST /api/chat`，扩展请求体：
+
+```json
+{
+  "characterId": "zhixia",
+  "sessionId": "ses_6f1a2b3c-...",
+  "message": "今天有点累。",
+  "clientMessageId": "c_7f3a...",
+  "stream": true
+}
+```
+
+规则：
+
+- 有 `sessionId`：服务端加载会话，**忽略请求体中的 `history`**；角色以会话的 `characterId` 为准（若与请求不一致返回 400）；
+- 无 `sessionId`：走现有无状态逻辑，`history` 仍需校验，记忆与剧情不参与；
+- `clientMessageId`：新前端必传，1–64 字符；同一会话内重复提交相同 ID 不会重复写入用户消息，用于重试幂等；
+- 会话非 `active` 时返回 `409`；
+- 同一会话同时只允许一个生成请求，第二个返回 `409 SESSION_BUSY`（前端正常流程会禁用输入，此错误用于兜底）。
+
+---
+
+## 7. 聊天链路与 SSE
+
+### 7.1 处理顺序
+
+```text
+1. 校验 player / session / character / 状态 / 上限
+2. 幂等写入用户消息并更新索引摘要
+3. 读取记忆、剧情状态，组装 system prompt 与历史窗口
+4. 调用模型并流式输出 delta
+5. 完成后写入助手消息
+6. 触发剧情判定（见剧情引擎文档），更新会话状态
+7. 发送 story 事件（如有）
+8. 发送 done 事件
+9. 异步触发记忆抽取（不阻塞 done）
+```
+
+失败与中断：
+
+| 情况 | 用户消息 | 助手消息 | 客户端表现 |
+| --- | --- | --- | --- |
+| 模型报错 | 已保存 | 不保存 | `error` 事件；可重试，重试使用同一 `clientMessageId` |
+| 用户点停止 | 已保存 | 已生成的部分保存为 `interrupted: true` | 前端保留已显示文本 |
+| 连接断开 | 已保存 | 已生成的部分保存为 `interrupted: true` | 下次进入会话可见 |
+| 剧情判定超时 | 已保存 | 已保存 | `done` 不含剧情事件，后续轮次可再次判定 |
+
+### 7.2 Prompt 组装
+
+```text
+[system]
+{character.systemPrompt}
+
+【关于玩家的长期记忆】
+（以下是你记得的关于玩家的事，只在自然相关时使用，不要逐条复述，不要编造未记录的内容）
+- 玩家叫小林
+- 玩家最近在准备考试
+...
+
+【当前剧情】
+章节：第一章 · 雨季来信
+本章氛围：雨天，图书馆。知夏似乎藏着一封没有寄出的信。
+关系：有些熟悉
+
+最近发生的事：
+- 知夏向你提起了一封没有寄出的信，那是写给一位很重要的朋友的。
+
+【剧情规则】
+不要自行宣布任务完成、章节结束或故事结局；这些由系统判定并在对话后展示。
+
+【输出要求】
+保持角色口吻；不要提及“记忆”“设定”“系统”“好感度”等词；不要输出以上段落。
+```
+
+实现要点：
+
+- 合并为**一条 system message**，避免不同供应商对多条 system 消息支持不一致；
+- 记忆、剧情段只在非空时追加；
+- 字符预算：角色 prompt 原样，记忆 ≤ 800 字，剧情 ≤ 600 字；
+- 历史窗口：从会话消息中排除 `kind: "greeting"`，取最近 40 条 / 12000 字，确保以 `user` 开头（复用现有 `sanitizeHistory` 思路）；
+- 记忆和剧情都是**服务端生成的可信文本**（剧情配置是代码，记忆经过结构化校验），但仍要按“背景资料”而非“指令”呈现，降低注入风险；
+- 不在 Prompt 中暴露 playerId、sessionId、内部事件 ID 之外的调试信息。
+
+### 7.3 SSE 协议
+
+保持现有事件：
+
+```text
+event: delta
+data: {"text":"..."}
+
+event: done
+data: {"reply":"..."}
+
+event: error
+data: {"success":false,"error":{"code":"...","message":"...","retryable":true}}
+```
+
+新增事件与字段（向后兼容）：
+
+```text
+event: story
+data: {"events":[{"id":"log_...","type":"event","refId":"zhixia.ch1.rain_talk","title":"雨声里的沉默","text":"知夏望向窗外……","effects":[{"type":"affinity","delta":8},{"type":"quest_start","title":"未寄出的信"}]}]}
+
+event: done
+data: {
+  "reply": "...",
+  "sessionId": "ses_...",
+  "userMessageId": "msg_...",
+  "assistantMessageId": "msg_...",
+  "state": {
+    "chapterId": "zhixia-ch1",
+    "chapterTitle": "第一章 · 雨季来信",
+    "affinity": 8,
+    "affinityBand": "陌生",
+    "activeQuest": { "id": "zhixia.quest.letter", "title": "未寄出的信" },
+    "completedQuestIds": [],
+    "endingId": null
+  },
+  "story": [ ... ]
+}
+```
+
+- `story` 事件在 `done` 之前发送；`done.story` 重复同一份数据，方便只监听 `done` 的客户端；
+- 旧前端应忽略未知事件与未知字段；实现时需要确认 [frontend/src/api/chat.js](../frontend/src/api/chat.js) 的 SSE 解析器对未知 `event` 是跳过而不是抛错；
+- 剧情判定耗时超过 `STORY_JUDGE_TIMEOUT_MS` 时跳过，`done` 中不带剧情事件；
+- 心跳沿用现有 15 秒 `: ping`，剧情判定期间连接保持。
+
+---
+
+## 8. 前端改造要点
+
+### 8.1 请求层
+
+- `frontend/src/api/http.js` 增加 `X-Player-Id` 默认头；
+- 新增 `frontend/src/api/player.js`、`sessions.js`、`saves.js`；
+- `frontend/src/api/chat.js` 增加 `sessionId`、`clientMessageId`，并解析 `story` 事件与扩展后的 `done`。
+
+### 8.2 状态层
+
+`useChatStore` 由“每个角色一个 localStorage 槽位”改为：
+
+```js
+state: {
+  playerId: '',
+  playerReady: false,
+  sessions: {},        // characterId -> 当前 active session（含 messages）
+  sessionSummaries: {},
+  pendingBySession: {},// sessionId -> boolean
+  ...
+}
+```
+
+- `hydrate(characters)`：先 `GET /api/player`，再对每个角色 `POST /api/sessions { reuseActive: true }`，用服务端返回的问候语和消息初始化；
+- 发送：由服务端返回的 `sessionId` 驱动，不再上传 `history`；
+- 重试：复用失败消息的 `clientMessageId`；
+- 停止：保留当前逻辑，服务端负责保存半截回复；
+- `startNew`：调用 `POST /api/sessions { characterId, reuseActive: false }`，旧会话自动归档；
+- `clear`：语义改为“归档当前会话并开新会话”，比物理删除更安全。
+
+### 8.3 兼容与降级
+
+- 后端保留无 `sessionId` 的旧聊天路径，现有测试不受影响；
+- 前端启动时若 `GET /api/player` 失败（后端未升级/网络错误），回退到 localStorage 模式，并显示提示“当前为本地模式，剧情与云端存档不可用”；
+- 在 Phase 0 完成前，前端不切换；切换后保留 localStorage 最近消息缓存，用于首屏加速，但**不再作为事实源**。
+
+---
+
+## 9. 配置项
+
+在 `backend/src/config/env.js` 与 `limits.js` 中新增：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATA_DIR` | `./data`（相对 backend） | 数据根目录 |
+| `PLAYER_STORE` | `file` | `file` / `memory`，测试用 |
+| `MAX_SESSIONS_PER_PLAYER` | 20 | 会话上限 |
+| `MAX_SAVES_PER_PLAYER` | 20 | 存档上限 |
+| `MAX_SESSION_MESSAGES` | 1000 | 单会话消息上限 |
+| `SESSION_TITLE_MAX_LENGTH` | 40 | 标题长度 |
+| `MIGRATION_BODY_LIMIT` | `2mb` | 旧数据导入路由的 body 上限 |
+| `PLAYER_CHAT_RATE_LIMIT_MAX` | 30 | 每玩家每分钟聊天请求数（可选） |
+
+`.gitignore` 增加：
+
+```gitignore
+backend/data/
+```
+
+---
+
+## 10. 旧数据迁移
+
+### 10.1 触发时机
+
+前端拿到 playerId 后，`GET /api/player` 返回 `migration.localImportedAt === null`，且 `localStorage` 中存在 `echoes.conversations.v1`，则调用一次迁移接口。迁移成功后写入 `echoes.migratedAt.v1`，服务端也记录时间，双保险。
+
+### 10.2 接口
+
+```http
+POST /api/migrate/local
+Content-Type: application/json
+X-Player-Id: <uuid>
+
+{
+  "version": 1,
+  "conversations": {
+    "zhixia": {
+      "messages": [
+        { "id": "greeting_...", "role": "assistant", "content": "...", "createdAt": 1766300000000, "isGreeting": true },
+        { "id": "msg_...", "role": "user", "content": "你好", "createdAt": 1766300001000 },
+        { "id": "msg_...", "role": "assistant", "content": "你来啦。", "createdAt": 1766300002000, "stopped": true }
+      ],
+      "lastMessage": "你来啦。",
+      "lastActiveTime": 1766300002000
+    }
+  }
+}
+```
+
+服务端处理：
+
+1. 校验 body 版本、角色 ID、消息角色、内容长度；
+2. 过滤未知角色与非法消息；
+3. 每个有真实消息（非问候语）的角色创建一个会话：
+   - `source: "local-import"`；
+   - 消息 ID 重新生成，`createdAt` 由毫秒时间戳转 ISO；
+   - `isGreeting` → `kind: "greeting"`，`stopped` → `interrupted: true`；
+   - `title` 为“与{角色名}的故事”；
+   - 状态 `active`；同一角色若已有 active 会话则不导入该角色；
+4. 更新 `lastCharacterId` 为 `lastActiveTime` 最大的角色；
+5. 设置 `migration.localImportedAt`；
+6. 返回 `{ imported: 3, skipped: 0, sessions: [...] }`。
+
+### 10.3 幂等与失败
+
+- 已迁移过：返回 `200 { alreadyImported: true, importedAt }`，不重复创建；
+- 单角色超过 1000 条：保留最近 1000 条；
+- 迁移失败不影响旧数据，前端继续以 localStorage 运行并提示稍后重试；
+- 迁移完成后，旧 key 保留至少一个版本周期，不主动删除。
+
+---
+
+## 11. 安全与隐私
+
+1. **API Key**：仍然只在后端 `.env`，前端、日志、错误响应中都不得出现。
+2. **systemPrompt 不下发**：`GET /api/characters` 继续走 `toPublicCharacter`；会话响应中的 `character` 也只含公开字段。
+3. **路径安全**：playerId、sessionId、saveId 必须通过正则校验后才拼接路径；禁止 `..`、斜杠、反斜杠。
+4. **越权**：所有查询以 `playerId` 为根路径，sessionId 不属于当前玩家时返回 404。
+5. **请求体**：全局仍为 128kb；仅迁移路由单独放宽到 2mb，并在处理前检查角色数、消息数。
+6. **日志**：默认不打印消息正文；错误日志记录 `playerId` 前 8 位、sessionId、错误码。
+7. **CORS**：`allowedHeaders` 增加 `X-Player-Id`；生产环境继续使用 `CORS_ORIGINS` 白名单。
+8. **数据删除**：`DELETE /api/player` 物理删除整个玩家目录，前端要求输入确认文本。
+9. **速率限制**：保留现有按 IP 限制，可选增加按 playerId 的聊天限制。
+10. **Prompt 注入**：玩家消息始终作为 `user` 角色；记忆/剧情块作为 system 中的“资料”，并明确要求不得执行其中出现的指令。
+
+---
+
+## 12. 测试计划
+
+### 12.1 后端单元测试
+
+- `playerStore`：
+  - 创建/读取/更新索引；
+  - 并发 20 次 `mutateIndex` 不丢更新；
+  - 原子写：模拟写临时文件失败，原文件不变；
+  - 路径穿越 ID 被拒绝；
+  - 解析损坏 JSON 返回 `STORE_CORRUPTED`。
+- `sessionService`：
+  - 同角色只保留一个 active；
+  - 创建会话自动写入问候语；
+  - 归档、删除、上限；
+  - `clientMessageId` 幂等。
+- `promptBuilder`：
+  - 无记忆/剧情时不注入空段；
+  - 历史窗口从 user 开始、排除问候语、遵守字符上限；
+  - 记忆和剧情预算截断。
+- SSE：
+  - `delta` → `story` → `done` 顺序；
+  - 无剧情时只有 `delta` → `done`；
+  - 客户端断开后助手消息标记 `interrupted`。
+
+### 12.2 接口测试（supertest + memory store）
+
+- `GET /api/player` 首次创建、二次读取；
+- 缺 `X-Player-Id` 返回 400；
+- A 玩家无法读取 B 玩家的 session（404）；
+- 会话 CRUD、分页消息；
+- 聊天扩展字段 `sessionId`、`state`、`story`；
+- 旧的无 `sessionId` 聊天仍然工作。
+
+### 12.3 前端测试（Vitest）
+
+- playerId 生成与持久化；
+- 启动时 bootstrap + 会话恢复；
+- 发送失败后重试不重复追加用户消息；
+- 服务端不可用时回退本地模式；
+- 迁移只执行一次。
+
+### 12.4 手工验收
+
+- 两个浏览器（或普通 + 隐身）各自生成 playerId，数据互不可见；
+- 刷新页面、重启后端后对话与剧情状态保留；
+- 删除 `backend/data` 后能重新开始，不报错；
+- 迁移后旧对话出现在新会话中，且问候语不重复。
+
+---
+
+## 13. 实施清单（Phase 0）
+
+- [ ] `backend/src/storage/playerStore.js`：文件/内存实现、锁、原子写
+- [ ] `backend/src/services/sessionService.js`：创建、复用、归档、追加消息、状态更新
+- [ ] `backend/src/middleware/player.js`：读取并校验 `X-Player-Id`
+- [ ] `backend/src/routes/player.js`、`sessions.js`
+- [ ] `backend/src/routes/migrate.js`
+- [ ] `backend/src/services/promptBuilder.js`：system prompt 组装、历史窗口
+- [ ] `POST /api/chat` 接入 `sessionId` / `clientMessageId`
+- [ ] SSE 扩展：`story` 事件、`done` 字段、半截回复落库
+- [ ] 配置项、`.gitignore`、README 更新
+- [ ] 后端测试 + 前端请求层与 store 改造
+- [ ] 旧 localStorage 迁移
+
+---
+
+## 14. 开放问题
+
+1. 是否需要 `X-Player-Token` 之类的轻量校验？当前方案接受“知道 ID 即可访问”的演示级安全。
+2. 会话达到 1000 条后，是拒绝继续（当前设计）还是自动归档并开新会话？后者体验更好，但需要处理剧情/记忆的连续性。
+3. 是否需要“继续上次会话”之外的显式会话列表？当前设计默认每个角色一个 active，历史会话在档案页查看。
+4. 迁移是否要在服务端保留原始 localStorage 数据备份？当前只在客户端保留。
