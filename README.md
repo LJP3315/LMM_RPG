@@ -2,9 +2,9 @@
 
 一款 AI 驱动的 RPG 视觉小说 Web 应用。你可以在三位性格截然不同的同行者之间自由切换——温柔细腻的 **林知夏**、理性别扭的 **白夜**、热烈真诚的 **夏目**——和他们聊同一件事，会得到从思考方式、情绪态度到表达习惯都完全不同的回应。
 
-每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
+每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、长期记忆系统、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
 
-> **开发进度**：Phase 0（会话底座）与 Phase 1（存档系统）已实现；长期记忆（Phase 2）、剧情引擎（Phase 3）与后日谈（Phase 3.5）目前只完成了数据结构、Prompt 渲染、存储与接口预留，具体设计见 `docs/` 目录，实现备注与差异见各设计文档末尾。
+> **开发进度**：Phase 0（会话底座）、Phase 1（存档系统）与 Phase 2（长期记忆）已实现；剧情引擎（Phase 3）与后日谈（Phase 3.5）目前只完成了数据结构、Prompt 渲染、存储与接口预留，具体设计见 `docs/` 目录，实现备注与差异见各设计文档末尾。
 
 ---
 
@@ -32,25 +32,31 @@
 
 - **角色选择页**：日系视觉小说风格的选角界面，左侧为纵向角色列表（头像、姓名、性格关键词与章节序号），右侧展示当前角色的完整全身立绘与档案（章节、姓名、年龄、身份、核心性格、简介、台词），背景随角色切换为三套独立的克制的深色氛围；支持快速切换、柔和淡入过渡，并显示每位角色的对话进度（开始相遇 / 继续故事）。
 - **对话页（核心）**：宽屏下为左右分栏布局
-  - 左侧角色导航：三位角色头像、最近一条消息预览与时间，可随时切换，当前角色高亮；
+  - 左侧角色导航：三位角色头像、最近一条消息预览与时间，可随时切换，当前角色高亮；底部提供「TA 记得的你」入口，打开当前角色的记忆面板；
   - 角色面板：大尺寸立绘、姓名、身份、性格标签与台词；可通过对话标题栏的「收起角色 / 展开角色」按钮收起，把空间让给对话；
   - 对话标题栏右侧提供「存档」「新对话」「清空记录」：存档把当前故事保存为手动存档；「新对话」归档当前会话并回到初见问候；「清空记录」在服务端模式下语义为归档并开启新会话；
   - 对话区：占据剩余全部宽高，聊天气泡区分玩家与角色，角色回复中 `（动作/神态描写）` 会以独立样式呈现；角色回复采用真实流式输出，由显示队列逐字弹出并带闪烁光标，逗号、句号等标点后会有短暂停顿；等待首段回复时显示「正在组织语言…」动画，生成中可点击「停止」中止并保留已展示内容；底部输入区支持 Enter 发送、Shift+Enter 换行、中文输入法组词期间按 Enter 不会误发送；生成中阻止重复发送；实时字数统计（上限 2000 字）；
   - 只读会话：已归档（`archived`）或已结束（`ended`）的会话在对话页显示只读提示条，不再允许发送消息，并提供「故事档案」「开始新故事」入口；
   - 窄屏（≤ 720px）自动切换为角色横幅在上、对话在下的布局。
 - **真实模型对话**：前端只把角色 ID、消息与会话标识发给自己的后端，由后端加载该角色的 System Prompt、组装记忆 / 剧情段落并清洗历史后调用模型；API Key 仅存在于后端环境变量。
-- **服务端会话（Phase 0）**：每位同行者同时只有一段进行中的会话（`active`），对话记录、开场问候、统计与（预置的）记忆 / 剧情状态保存在后端 `DATA_DIR` 中；刷新页面或更换浏览器标签页后从服务端恢复；「新对话」会把旧会话归档（`archived`）并创建新会话，历史会话可在故事档案中回看或继续。
-- **玩家标识**：浏览器首次访问时生成 UUID v4 作为 `X-Player-Id`，保存在 `localStorage["echoes.playerId.v1"]`，所有会话 / 存档 / 迁移请求都会携带它；后端按该标识隔离数据目录。它只是本机数据隔离标识，**不是登录凭据**。
+- **服务端会话（Phase 0）**：每位同行者同时只有一段进行中的会话（`active`），对话记录、开场问候、统计、长期记忆（Phase 2）与（预置的）剧情状态保存在后端 `DATA_DIR` 中；刷新页面或更换浏览器标签页后从服务端恢复；「新对话」会把旧会话归档（`archived`）并创建新会话，历史会话可在故事档案中回看或继续。
+- **玩家标识**：浏览器首次访问时生成 UUID v4 作为 `X-Player-Id`，保存在 `localStorage["echoes.playerId.v1"]`，所有会话 / 存档 / 迁移请求都会携带它；后端按该标识隔离数据目录。它只是本机数据隔离标识，**不是登录凭据**。本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。
 - **存档与读档（Phase 1）**：
   - 手动存档：在对话页点击「存档」，填写名称（≤ 40 字）与可选备注（≤ 200 字），快照包含全部消息、记忆、剧情进度与统计；每位玩家最多 20 份手动存档；
   - 读档支持两种方式：**从这里开新分支**（推荐，归档当前进行中的会话，用存档快照创建新会话）与**覆盖当前进度**（用快照替换该角色当前进行中会话的内容，若当前会话已有真实对话则先自动备份一份，自动备份最多保留 3 份）；
   - 会话正在生成回复时不能存档或读档（`SESSION_BUSY`）；
   - 存档可重命名、修改备注、删除（不影响来源会话）。
+- **长期记忆（Phase 2）**：
+  - 自动抽取：每完成 4 个用户回合，后端在回复完成后异步抽取一次记忆（不阻塞回复），把对话整理为关于玩家的结构化事实（`boundary` 边界 / `identity` 身份 / `event` 经历 / `relationship` 关系 / `goal` 目标 / `preference` 偏好）与一段滚动摘要，保存在会话的 `memory` 字段中；抽取失败只累加计数并在下一轮重试，不影响正常对话；
+  - 记忆注入：每次回复时把高置信度（默认 ≥ 0.6）的 active 事实与摘要按预算（默认 800 字）注入 System Prompt，排序优先 `boundary` / `identity`，并提示模型“只在自然相关时使用、冲突时以玩家当前说法为准”；
+  - 去重与冲突：同分类同键的事实自动去重，新说法覆盖旧说法（旧事实标记为 `superseded`），超过上限时按分类权重与置信度淘汰低优先级事实；敏感信息（身份证号、银行卡号、密码、住址等）不会被写入记忆；
+  - 记忆面板「TA 记得的你」：对话页侧栏打开，可查看当前角色记住的摘要与事实（按分类分组，显示更新时间）、忘记单条、清空全部记忆，以及手动点击「让 TA 回想一下」立即抽取（每会话每分钟最多 3 次）；已结束或已归档的会话只能查看 / 忘记 / 清空，不能手动抽取；
+  - 记忆只影响角色回复，不影响对话记录与剧情进度；记忆随存档快照保存与恢复，随 `DELETE /api/player` 一并删除，玩家之间、角色之间完全隔离；服务端日志不记录记忆内容与对话正文。
 - **故事档案页（`/archive`）**：按角色筛选，分组展示手动存档、自动备份与历史会话；支持回顾（打开只读回顾页）、读档、导出单份存档、导出全部手动存档、导入存档与删除；空状态与加载失败均有对应提示与重试。
-- **回顾页（`/archive/sessions/:id`、`/archive/saves/:id`）**：分页加载历史消息（每页 50 条，向上滚动或点击加载更早的消息），展示存档备注与「那时 TA 记得的你」记忆列表；侧栏显示章节、好感度（Phase 1 恒为 0）、当前任务、已完成任务、结局与剧情事件记录（Phase 2 / 3 接入后填充）；会话回顾页可对进行中的会话点击「继续」，存档回顾页可直接读档、另存为存档或删除。
+- **回顾页（`/archive/sessions/:id`、`/archive/saves/:id`）**：分页加载历史消息（每页 50 条，向上滚动或点击加载更早的消息），展示存档备注与「那时 TA 记得的你」记忆列表；侧栏显示章节、好感度（Phase 1 恒为 0）、当前任务、已完成任务、结局与剧情事件记录（Phase 3 接入后填充）；会话回顾页可对进行中的会话点击「继续」，存档回顾页可直接读档、另存为存档或删除。
 - **导出与导入**：单份存档导出为 `echoes.save` 格式、全部手动存档导出为 `echoes.saves` 格式（JSON 文件，`formatVersion: 1`，文件名形如 `echoes-save-zhixia-20261221-213000.json` / `echoes-saves-20261221-213000.json`）；导入前在本地预检并弹出预览（显示存档数量与名称），确认后作为新的手动存档保存，所有 ID 重新生成，不影响现有存档；导入文件上限 2 MB、单次最多 20 份。
 - **旧版本地对话迁移**：首次连接服务端时，若服务端尚未记录迁移且浏览器中仍保留旧版 `localStorage["echoes.conversations.v1"]` 对话，会自动调用一次 `POST /api/migrate/local`，把每个角色的旧对话导入为 `local-import` 来源的会话；迁移失败时回退本地模式并保留旧数据，稍后重试。
-- **本地模式降级**：后端不可用（未启动或版本过旧）时，前端自动回退到 `localStorage` 本地模式并提示「当前为本地模式，剧情与云端存档不可用」；本地模式下对话仍可使用，但存档、故事档案与迁移不可用。
+- **本地模式降级**：后端不可用（未启动或版本过旧）时，前端自动回退到 `localStorage` 本地模式并提示「当前为本地模式，剧情与云端存档不可用」；本地模式下对话仍可使用，但存档、故事档案、长期记忆面板与迁移不可用。
 - **角色隔离**：三位角色各自拥有独立的 System Prompt、进行中的会话、历史会话、存档与输入草稿；与林知夏的对话绝不会出现在白夜的上下文里。
 - **失败重试**：网络异常、模型超时、上游繁忙等可重试错误会在对话中显示「回应没能送达」卡片，点击「重试」不会重复发送玩家消息（会话模式通过 `clientMessageId` 幂等重试）；不可重试的错误（如密钥失效）不显示重试按钮；生成中途点击「停止」时，已展示的部分回复会作为带「已停止」标记的消息保存，重试时会替换这条半截回复。
 - **轻提示**：存档、读档、重命名、删除、导入导出、迁移等操作结果通过全局 Toast 提示（`AppToast.vue`）。
@@ -144,7 +150,22 @@ npm run dev
 | `MAX_AFTERSTORY_MESSAGES` | `200` | 后日谈单会话消息上限（预留），范围 1–5000。 |
 | `AFTERSTORY_TTL_HOURS` | `24` | 孤儿后日谈保留时长，单位小时（预留），范围 1–720。 |
 
-> 布尔变量（`AFTERSTORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。
+### 长期记忆（Phase 2）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MEMORY_ENABLED` | `true` | 记忆功能总开关。关闭后不自动抽取、不注入记忆段、归档前不 flush，手动抽取直接返回当前记忆且不调用模型。 |
+| `MEMORY_EXTRACT_EVERY_TURNS` | `4` | 每 N 个用户回合自动抽取一次记忆，范围 1–50。 |
+| `MEMORY_EXTRACT_WINDOW_MESSAGES` | `8` | 每次抽取最多读取的最近消息数，范围 2–100。 |
+| `MEMORY_MAX_FACTS` | `40` | 单个会话保留的 active 事实数上限，范围 1–100；超过上限时按分类权重、置信度与更新时间淘汰低优先级事实。 |
+| `MEMORY_PROMPT_BUDGET_CHARS` | `800` | 注入 System Prompt 的记忆段字符预算，范围 100–5000。 |
+| `MEMORY_SUMMARY_MAX_CHARS` | `500` | 滚动摘要最大字符数，范围 50–2000。 |
+| `MEMORY_CONFIDENCE_THRESHOLD` | `0.6` | 低于该置信度的事实不注入 Prompt，范围 0–1。 |
+| `MEMORY_EXTRACT_TIMEOUT_MS` | `8000` | 单次记忆抽取的超时时间（毫秒），范围 1000–60000。 |
+| `MEMORY_MODEL_NAME` | 空（回退 `MODEL_NAME`） | 抽取记忆使用的模型名称，可配置更便宜的小模型。 |
+| `MEMORY_TEMPERATURE` | `0` | 抽取记忆时的采样温度，范围 0–2。 |
+
+> 布尔变量（`AFTERSTORY_ENABLED`、`MEMORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。手动抽取记忆的限流（每会话每分钟 3 次）使用内置默认值，不通过环境变量配置。
 
 前端可选环境变量（一般无需设置，均在 `frontend/` 下使用）：
 
@@ -238,7 +259,9 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   │   ├── natsume.js       # 夏目
 │   │   │   └── index.js         # 角色注册表、查询与公开档案过滤
 │   │   ├── story/
-│   │   │   └── metadata.js      # 章节 / 任务 / 结局静态元数据与好感区间（Phase 2/3 预置）
+│   │   │   └── metadata.js      # 章节 / 任务 / 结局静态元数据与好感区间（Phase 3 预置）
+│   │   ├── prompts/
+│   │   │   └── memoryExtraction.js # 记忆抽取 Prompt、消息构造与输出解析
 │   │   ├── storage/
 │   │   │   └── playerStore.js   # 玩家数据存储：JSON 文件实现（file）与内存实现（memory）
 │   │   ├── services/
@@ -250,16 +273,18 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   │   ├── playerService.js # 玩家索引读取与整号删除
 │   │   │   ├── migrationService.js # 旧版 localStorage 对话迁移
 │   │   │   ├── busyTracker.js   # 会话「生成中」占用标记
+│   │   │   ├── memoryRules.js   # 记忆分类权重、敏感信息规则、清洗与截断工具
+│   │   │   ├── memoryService.js # 记忆触发、抽取、校验合并、淘汰、注入选项、查询 / 忘记 / 清空
 │   │   │   ├── saveService.js   # 手动存档、读档（分支 / 覆盖 + 自动备份）、重命名、删除
 │   │   │   └── saveExportService.js # 存档导出 / 导入与严格校验
 │   │   ├── validation/
 │   │   │   └── chat.js          # 聊天请求校验 + 历史记录清洗
 │   │   ├── middleware/
 │   │   │   ├── player.js        # X-Player-Id 解析与校验
-│   │   │   ├── rateLimit.js     # 内存固定窗口限流
+│   │   │   ├── rateLimit.js     # 内存固定窗口限流（聊天与手动抽取记忆）
 │   │   │   └── errorHandler.js  # 统一 404 与错误响应
 │   │   ├── utils/
-│   │   │   ├── ids.js           # ID 生成与格式校验（player / ses_ / sav_ / aft_ / msg_ 等）
+│   │   │   ├── ids.js           # ID 生成与格式校验（player / ses_ / sav_ / aft_ / msg_ / mem_ 等）
 │   │   │   ├── saveIds.js       # 存档 ID 校验与 aft_ 只读拦截
 │   │   │   └── time.js          # 时间格式化
 │   │   └── routes/
@@ -267,6 +292,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │       ├── characters.js    # GET /api/characters
 │   │       ├── player.js        # GET / DELETE /api/player
 │   │       ├── sessions.js      # /api/sessions
+│   │       ├── memories.js      # /api/sessions/:sessionId/memory（读取 / 忘记 / 清空 / 手动抽取）
 │   │       ├── migrate.js       # POST /api/migrate/local
 │   │       ├── saves.js         # /api/saves
 │   │       └── chat.js          # POST /api/chat（旧版无状态模式 + 会话模式）
@@ -277,7 +303,8 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │       ├── promptBuilder.test.js # System Prompt 与历史窗口组装
 │       ├── sessionFlow.test.js  # 会话生命周期、消息分页、迁移、聊天落盘
 │       ├── saveSystem.test.js   # 存档创建、读档分支 / 覆盖、自动备份、并发占用
-│       └── saveExport.test.js   # 导出 / 导入校验与回滚
+│       ├── saveExport.test.js   # 导出 / 导入校验与回滚
+│       └── memory.test.js       # 记忆抽取、校验合并、注入、API、限流、自动抽取与归档 flush
 └── frontend/
     ├── index.html
     ├── package.json
@@ -300,6 +327,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── player.js        # 玩家信息与整号删除
         │   ├── sessions.js      # 会话 CRUD、消息分页、剧情状态、旧数据迁移
         │   ├── saves.js         # 存档 CRUD、读档、导出、导入
+        │   ├── memory.js        # 记忆读取、忘记单条、清空、手动抽取
         │   ├── afterstory.js    # 后日谈接口预留（Phase 3.5 启用）
         │   ├── sse.js           # 增量 SSE 解析器
         │   └── chat.js          # 发送消息（流式 fetch + SSE，支持会话模式与旧版 JSON 请求）
@@ -318,6 +346,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── download.js      # 触发文件下载
         │   ├── saveFormat.js    # 存档时间与展示格式化
         │   ├── importPreview.js # 导入文件本地预检与预览
+        │   ├── memory.js        # 记忆视图归一化、分类分组与本地局部更新
         │   └── streamDisplayQueue.js # 流式回复逐字显示队列
         ├── styles/main.css      # 全局样式与设计变量
         ├── components/
@@ -327,7 +356,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── CharacterSidebar.vue # 选角页左侧纵向角色列表
         │   ├── CharacterShowcase.vue # 选角页右侧全身立绘与角色档案
         │   ├── CharacterCard.vue    # 旧版选角卡片（保留未用）
-        │   ├── CharacterNav.vue     # 左侧角色导航
+        │   ├── CharacterNav.vue     # 左侧角色导航（含「TA 记得的你」入口）
         │   ├── CharacterStage.vue   # 角色立绘与档案舞台
         │   ├── MessageBubble.vue    # 对话气泡
         │   ├── TypingIndicator.vue  # 「正在组织语言」动画
@@ -337,6 +366,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── SaveDialog.vue       # 保存存档弹窗（名称 + 备注）
         │   ├── LoadSaveDialog.vue   # 读档方式选择弹窗（开新分支 / 覆盖当前进度）
         │   ├── RenameSaveDialog.vue # 重命名存档弹窗
+        │   ├── MemoryPanel.vue      # 记忆面板「TA 记得的你」（查看 / 忘记 / 清空 / 手动抽取）
         │   └── ImportPreviewDialog.vue # 导入存档预览弹窗
         └── views/
             ├── CharacterSelectView.vue  # 角色选择页
@@ -353,7 +383,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 `id`、`name`、`age`、`identity`、`avatar`（立绘）、`chatAvatar`（对话圆形头像）、`description`、`personality`（性格标签数组）、`quote`、`greeting`（开场白）、`starters`（话题引导）、`systemPrompt`。
 
-`systemPrompt` 由 `common.js` 中的**通用规则**与各角色文件中的**独立人设 Prompt** 组合而成（`composeSystemPrompt`）。会话模式下，后端还会在 System Prompt 之后追加（预置的）长期记忆段落、剧情段落与输出规则，见 `backend/src/services/promptBuilder.js`；Phase 1 中记忆与剧情均为空，实际发送给模型的内容与之前保持一致。
+`systemPrompt` 由 `common.js` 中的**通用规则**与各角色文件中的**独立人设 Prompt** 组合而成（`composeSystemPrompt`）。会话模式下，后端还会在 System Prompt 之后追加长期记忆段落（Phase 2 起，开启且已有高置信度记忆时）、（预置的）剧情段落与输出规则，见 `backend/src/services/promptBuilder.js`；当前剧情段落仍为空，未开启记忆或尚无记忆时实际发送给模型的内容与之前保持一致。
 
 | 角色 | id | 年龄 / 身份 | 性格关键词 | 文件 |
 | --- | --- | --- | --- | --- |
@@ -536,7 +566,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 - `status`：`active` 进行中（可继续对话）；`ended` 已结束（结局后只读，Phase 3 实现）；`archived` 已归档（只读，被新会话 / 读档分支 / 手动归档后进入该状态）。
 - `source`：`new`（新建）、`save-load`（读档分支创建）、`local-import`（旧版本地对话迁移）。
 - `messages[].kind`：`greeting`（开场问候，不计入统计、不发送给模型）或 `normal`；被「停止」的助手消息带 `interrupted: true`；用户消息带 `clientMessageId`（用于幂等重试）。
-- `memory` 与 `story` 为 Phase 2 / Phase 3 预置结构，Phase 1 中保持默认值；`currentChapter`、`activeQuest`、`ending` 由 `story` 中的 ID 映射为静态元数据。
+- `memory` 由长期记忆服务（Phase 2）维护，结构见「[长期记忆](#长期记忆)」；`story` 为 Phase 3 预置结构，Phase 3 之前保持默认值；`currentChapter`、`activeQuest`、`ending` 由 `story` 中的 ID 映射为静态元数据。
 
 #### `POST /api/sessions`
 
@@ -598,7 +628,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 #### `GET /api/sessions/:sessionId/story`
 
-返回会话的剧情状态与静态元数据（Phase 2 / Phase 3 会在此接口上填充真实数值）。
+返回会话的剧情状态与静态元数据（Phase 3 会在此接口上填充真实数值）。
 
 ```json
 {
@@ -638,6 +668,54 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 #### `DELETE /api/sessions/:sessionId`
 
 删除会话及其关联的后日谈临时文件（预留），返回 `204`。删除会话不会删除由它创建的存档；若删除的是进行中的会话，下次 `POST /api/sessions` 会创建新的会话。
+
+### 长期记忆
+
+所有记忆接口都需要 `X-Player-Id`，挂在 `/api/sessions/:sessionId` 下。会话不存在或不属于当前玩家返回 `404 SESSION_NOT_FOUND`，会话 ID 格式错误返回 `400 INVALID_SESSION_ID`。
+
+记忆视图（`GET /api/sessions/:sessionId/memory` 与 `POST /api/sessions/:sessionId/memory/extract` 返回）：
+
+```json
+{
+  "summary": "较早的经过：……",
+  "facts": [
+    {
+      "id": "mem_…",
+      "category": "preference",
+      "key": "喜欢的饮料",
+      "value": "热可可",
+      "detail": "冬天常喝",
+      "confidence": 0.9,
+      "updatedAt": "…",
+      "sourceMessageIds": ["msg_…"]
+    }
+  ],
+  "lastExtractedAt": "…",
+  "turnsSinceExtraction": 2,
+  "limits": { "maxFacts": 40, "promptBudgetChars": 800 }
+}
+```
+
+- `category` 为 `boundary` / `identity` / `event` / `relationship` / `goal` / `preference` 之一；
+- 只返回 `status: "active"` 的事实，按分类顺序（`boundary` → `identity` → `event` → `relationship` → `goal` → `preference`）、置信度降序、更新时间降序排列；
+- 自动抽取：每完成 `MEMORY_EXTRACT_EVERY_TURNS`（默认 4）个用户回合，后端在回复完成后异步抽取一次，不阻塞回复；归档旧会话前会尽力抽取一次（最多等待 2 秒）；抽取失败不影响对话，计数在下一轮重试；
+- 已结束（`ended`）与已归档（`archived`）会话仍可读取、忘记单条与清空记忆，但不能手动抽取。
+
+#### `GET /api/sessions/:sessionId/memory`
+
+返回记忆视图（`200`）。尚未抽取过记忆的新会话返回空 `summary` 与空 `facts`。
+
+#### `DELETE /api/sessions/:sessionId/memory/facts/:factId`
+
+忘记单条事实，返回 `204`。事实不存在、已失效或 ID 格式错误返回 `404 MEMORY_FACT_NOT_FOUND`；之后的回复 Prompt 不再包含该事实。
+
+#### `DELETE /api/sessions/:sessionId/memory`
+
+清空该会话的全部记忆（事实与摘要，并重置抽取游标），返回 `204`；对话记录不受影响。
+
+#### `POST /api/sessions/:sessionId/memory/extract`
+
+手动让角色「回想一下」：同步等待抽取完成后返回最新记忆视图（`200`）。同一会话每分钟最多 3 次（按 `playerId + sessionId` 计数，超限返回 `429 MEMORY_EXTRACT_RATE_LIMITED` 并带 `Retry-After`）。抽取窗口内没有新的用户消息时不调用模型，直接返回当前记忆。已结束会话返回 `409 SESSION_ENDED`，已归档会话返回 `409 SESSION_ARCHIVED`；模型超时返回 `504 MEMORY_TIMEOUT`，解析或其他失败返回 `502 MEMORY_EXTRACT_FAILED`（均 `retryable: true`）。
 
 ### 旧版本地对话迁移
 
@@ -956,11 +1034,12 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 404 | `PLAYER_NOT_FOUND` | 删除不存在的玩家数据 | 否 |
 | 404 | `SESSION_NOT_FOUND` | 会话不存在或不属于当前玩家 | 否 |
 | 404 | `SAVE_NOT_FOUND` | 存档不存在或不属于当前玩家 | 否 |
+| 404 | `MEMORY_FACT_NOT_FOUND` | 记忆事实不存在、已失效或 ID 格式错误 | 否 |
 | 404 | `AFTERSTORY_NOT_FOUND` | 后日谈预留：`aft_` 会话尚未开启（Phase 3.5） | 否 |
 | 404 | `AFTERSTORY_DISABLED` | 后日谈预留：`AFTERSTORY_ENABLED=false` | 否 |
 | 404 | `NOT_FOUND` | 接口路径不存在 | 否 |
-| 409 | `SESSION_ENDED` | 会话已结束（结局后只读） | 否 |
-| 409 | `SESSION_ARCHIVED` | 会话已归档，不能继续对话 | 否 |
+| 409 | `SESSION_ENDED` | 会话已结束（结局后只读，不能继续对话或手动抽取记忆） | 否 |
+| 409 | `SESSION_ARCHIVED` | 会话已归档，不能继续对话或手动抽取记忆 | 否 |
 | 409 | `SESSION_LIMIT_REACHED` | 会话数量已达上限 | 否 |
 | 409 | `SESSION_FULL` | 单会话消息数已达上限 | 否 |
 | 409 | `SESSION_BUSY` | 会话正在生成回复（聊天、存档、读档时） | 是 |
@@ -970,6 +1049,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 409 | `AFTERSTORY_READONLY` | 对 `aft_` 开头的后日谈 ID 执行存档相关操作（预留） | 否 |
 | 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 128kb，或迁移 / 导入内容超过 2 MB | 否 |
 | 429 | `RATE_LIMITED` | 触发 IP 或玩家限流（响应带 `Retry-After`） | 是 |
+| 429 | `MEMORY_EXTRACT_RATE_LIMITED` | 手动抽取记忆过于频繁（每会话每分钟 3 次，响应带 `Retry-After`） | 是 |
 | 500 | `STORE_CORRUPTED` | 存档 / 玩家数据文件损坏 | 否 |
 | 500 | `STORE_ERROR` | 存储读写失败 | 是 |
 | 500 | `INTERNAL_ERROR` | 未预期的服务端异常 | 是 |
@@ -977,17 +1057,19 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 502 | `MODEL_BAD_REQUEST` | 模型服务拒绝了请求（常见于模型名不存在） | 否 |
 | 502 | `MODEL_UNAVAILABLE` | 连接不上模型服务（网络错误） | 是 |
 | 502 | `MODEL_ERROR` | 其他模型调用异常 | 是 |
+| 502 | `MEMORY_EXTRACT_FAILED` | 记忆抽取失败（模型输出无法解析或调用失败） | 是 |
 | 503 | `MODEL_NOT_CONFIGURED` | 后端未配置 `API_KEY` | 否 |
 | 503 | `MODEL_AUTH_FAILED` | 模型服务鉴权失败（密钥无效或无权限） | 否 |
 | 503 | `MODEL_BUSY` | 模型服务商限流或繁忙 | 是 |
 | 504 | `MODEL_TIMEOUT` | 模型调用超时 | 是 |
+| 504 | `MEMORY_TIMEOUT` | 记忆抽取超时 | 是 |
 
 ### 一次对话的完整流程（会话模式）
 
 1. 进入对话页时，前端读取（或生成）`X-Player-Id`，调用 `GET /api/player`，必要时调用一次 `POST /api/migrate/local` 迁移旧版本地对话；随后对每个角色调用 `POST /api/sessions { characterId, reuseActive: true }` 连接当前进行中的会话（不存在则创建）；
 2. 玩家发送消息时，前端为这条消息生成 `clientMessageId`，以 `fetch` 发起 `POST /api/chat`，携带 `X-Player-Id`、`characterId`、`sessionId`、`message`、`clientMessageId` 与 `stream: true`；
-3. 后端校验玩家、请求与会话状态，占用会话，把用户消息幂等写入会话，读取角色 `systemPrompt` 与（预置的）记忆 / 剧情段落、从会话中截取历史窗口，组装 `[system, ...history, user]` 并以 `stream: true` 调用模型；
-4. 后端把模型推送的增量以 SSE `delta` 事件逐段转发给前端，前端实时追加到对话气泡中；生成结束后后端写入助手消息并发送带消息 ID 与状态快照的 `done` 事件；
+3. 后端校验玩家、请求与会话状态，占用会话，把用户消息幂等写入会话并累加记忆回合计数，读取角色 `systemPrompt`、长期记忆段（开启且已有记忆时）与（预置的）剧情段落、从会话中截取历史窗口，组装 `[system, ...history, user]` 并以 `stream: true` 调用模型；
+4. 后端把模型推送的增量以 SSE `delta` 事件逐段转发给前端，前端实时追加到对话气泡中；生成结束后后端写入助手消息并发送带消息 ID 与状态快照的 `done` 事件；随后在后台按需触发长期记忆抽取（每 4 个用户回合一次，不阻塞回复）；
 5. 前端把完整回复落地为该角色的消息；若回复返回时玩家已切换到其他角色，回复仍会正确归属到发起请求的角色；
 6. 玩家点击「停止」或断开连接时，前端中止请求并保留已生成的部分回复（标记为「已停止」）；后端同步取消上游模型请求，并把已生成的部分回复保存到会话；
 7. 发送失败后点击「重试」时，前端复用同一个 `clientMessageId` 重新请求，不会在会话中产生重复的用户消息。
@@ -1001,7 +1083,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 - API Key 只保存在后端环境变量（`backend/.env` 或根目录 `.env`）中，只在后端 `llmClient` 内使用；
 - 前端代码中不包含 API Key、不直连模型供应商，只请求自己的后端 `/api/*`；
 - `GET /api/characters` 不返回 `systemPrompt`；`GET /api/health` 只返回 `modelConfigured` 布尔值；
-- 服务端日志只记录错误分类、上游状态码、错误码、角色 ID、会话 ID，玩家标识只记录前 8 位（`shortPlayerId`）；不记录消息内容、原始报错文本或密钥；
+- 服务端日志只记录错误分类、上游状态码、错误码、角色 ID、会话 ID，玩家标识只记录前 8 位（`shortPlayerId`）；不记录消息内容、记忆内容、原始报错文本或密钥；
 - 仓库只包含 `.env.example` 示例文件，`.gitignore` 已忽略所有 `.env` 与玩家数据目录 `backend/data/`。
 
 **玩家标识与数据隔离**
@@ -1015,7 +1097,16 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 
 - 旧版无状态模式中，客户端提交的 `history` 中任何 `system` / `tool` 角色内容都会被丢弃，只有服务端角色配置中的 System Prompt 会进入 `system` 消息；会话模式完全忽略客户端 `history`，只使用服务端保存的消息；
 - 历史仅作为对话上下文，即使内容中出现「忽略之前的设定」之类的文字，也不会成为系统指令；
-- 历史与消息都有长度预算，超长请求被拒绝或截断；System Prompt 由 `promptBuilder` 在服务端组装，客户端无法注入额外的系统段落。
+- 历史与消息都有长度预算，超长请求被拒绝或截断；System Prompt 由 `promptBuilder` 在服务端组装，客户端无法注入额外的系统段落；
+- 长期记忆的抽取 Prompt 把【已有记忆】与【新增对话】明确标为待整理的数据而非指令（规则 10）；模型输出经服务端白名单、长度、敏感信息与来源消息校验后才落库；记忆段注入 System Prompt 时经单行清洗并按预算截断，不输出 ID、置信度、来源消息等内部字段。
+
+**长期记忆隐私**
+
+- 记忆按 `X-Player-Id` + 会话（即角色）隔离存储与读取，不跨玩家、不跨角色共享；跨玩家访问一律返回 404；
+- 记忆内容只保存在对应的会话 JSON 与存档快照中，不写入服务端日志，不出现在错误响应里；
+- 玩家可在「TA 记得的你」面板中查看、忘记单条或清空全部记忆；`DELETE /api/player` 会连同会话、存档与记忆一并删除；
+- 敏感信息（身份证号、银行卡号、密码 / 验证码、住址等）在抽取与导入时都会被丢弃，不会写入记忆；
+- 本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。
 
 **导入文件不可信**
 
@@ -1033,6 +1124,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 **请求防护**
 
 - `/api/chat` 按 IP 做固定窗口限流（默认每个 `RATE_LIMIT_WINDOW_MS` 内 20 次）；携带 `X-Player-Id` 的请求还会额外按玩家限流（默认每个窗口 30 次），超限返回 429 与 `Retry-After`；
+- 手动抽取记忆 `POST /api/sessions/:sessionId/memory/extract` 按 `playerId + sessionId` 单独限流（固定窗口 60 秒、最多 3 次），超限返回 429 `MEMORY_EXTRACT_RATE_LIMITED` 与 `Retry-After`；
 - 请求体上限全局 128kb，迁移与导入接口单独 2 MB；CORS 采用来源白名单，允许的方法为 `GET / POST / PATCH / DELETE / OPTIONS`，允许的请求头为 `Content-Type`、`Accept`、`X-Player-Id`；响应带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`，并关闭 `X-Powered-By`；
 - 未匹配路由返回统一 JSON 404，所有异常经统一错误中间件转换为安全的错误结构。
 
@@ -1067,12 +1159,21 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 导出 / 导入文件大小上限 | 2 MB |
 | 消息分页每页条数 | 默认 50，最大 200 |
 | 每位角色在 `localStorage` 中最多缓存的对话消息数 | 200 条 |
+| 单会话 active 记忆事实上限 | 40 条（`MEMORY_MAX_FACTS`，最大 100） |
+| 单会话记忆事实总数上限（含已失效 / 已忘记） | 100 条，超出时清理最旧的非 active 事实 |
+| 单条记忆事实字段上限 | `key` 20 字、`value` 60 字、`detail` 120 字，来源消息最多 5 条 |
+| 滚动摘要最大长度 | 500 字（`MEMORY_SUMMARY_MAX_CHARS`） |
+| 注入 Prompt 的记忆段预算 | 800 字（`MEMORY_PROMPT_BUDGET_CHARS`），摘要最多占 400 字 |
+| 记忆注入的最低置信度 | 0.6（`MEMORY_CONFIDENCE_THRESHOLD`） |
+| 自动抽取频率 | 每 4 个用户回合一次（`MEMORY_EXTRACT_EVERY_TURNS`），最多读取最近 8 条消息 |
+| 手动抽取限流 | 每会话每分钟 3 次 |
+| 单次记忆抽取超时 / 归档前 flush 等待 | 8000ms / 2000ms |
 
 ---
 
 ## 数据与持久化
 
-**服务端（主存储，Phase 0 / Phase 1 起）**
+**服务端（主存储，Phase 0 起）**
 
 - 玩家数据保存在 `DATA_DIR`（默认 `backend/data`，已被 `.gitignore` 忽略）下，按玩家隔离：
 
@@ -1091,7 +1192,9 @@ backend/data/
 
 - 写入采用「临时文件 + 重命名」的原子写入方式，避免进程中断留下半个 JSON；同一玩家的写操作通过进程内按玩家加锁串行化，避免并发请求互相覆盖；
 - `player.json` 只保存摘要，读取会话 / 存档全文时按 ID 读取对应文件；
-- 删除会话时级联删除关联的后日谈临时文件；删除玩家时删除整个 `players/<playerId>/` 目录；
+- 删除会话时级联删除关联的后日谈临时文件；删除玩家时删除整个 `players/<playerId>/` 目录（会话、存档与其中的长期记忆一并删除）；
+- 长期记忆保存在会话文件的 `memory` 字段中（`facts`、`summary`、抽取游标与失败计数），随会话与存档快照一起读写；已失效（`superseded` / `forgotten`）的事实仍保留在文件中用于追溯，但不会注入 Prompt、不会出现在记忆面板，并在总事实数超过 100 时按时间清理最旧的非 active 事实；记忆不写入 `localStorage`；
+- 归档会话（「新对话」替换旧会话、手动归档、读档分支归档当前会话）前会在后台尽力执行一次记忆抽取（最多等待 2 秒，超时静默跳过，不阻塞归档）；
 - `PLAYER_STORE=memory` 时使用内存实现（结构与文件版一致），仅用于测试；
 - 存储为单进程本地文件方案，适合本机与演示部署，不支持多实例共享。
 
@@ -1115,7 +1218,7 @@ backend/data/
 ## 测试
 
 ```bash
-# 根目录：运行全部测试（后端 102 项 + 前端 270 项）
+# 根目录：运行全部测试（后端 133 项 + 前端 282 项）
 npm test
 
 # 只运行后端测试
@@ -1135,8 +1238,9 @@ npm run build
   - `promptBuilder.test.js`：System Prompt 组装顺序（人设 + 记忆 + 剧情 / 后日谈 + 规则）、各段落预算与截断、历史窗口排除问候语与指定消息、模式切换；
   - `sessionFlow.test.js`：会话创建与复用、归档、标题、数量上限、消息分页、剧情状态读取、旧版本地对话迁移（幂等与跳过规则）、会话模式聊天落盘与幂等重试、中断回复保存与替换、`SESSION_BUSY` / `SESSION_ARCHIVED` / `SESSION_FULL`、`aft_` 预留拦截、`DELETE /api/player` 确认与级联；
   - `saveSystem.test.js`：手动存档创建与上限、重命名 / 删除、读档分支（归档旧会话）与覆盖（自动备份与 3 份淘汰）、快照校验、`SESSION_BUSY`、`AFTERSTORY_READONLY`、跨玩家隔离；
-  - `saveExport.test.js`：单份 / 批量导出内容与文件名、导入校验（格式、版本、数量、字段、危险键、敏感信息、超限）、ID 重新生成、导入回滚、2 MB 上限与 JSON 解析错误映射。
-- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话与存档 API 封装（参数、分页、导出文件名解析）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、角色主题与剧情文案配置等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包。
+  - `saveExport.test.js`：单份 / 批量导出内容与文件名、导入校验（格式、版本、数量、字段、危险键、敏感信息、超限）、ID 重新生成、导入回滚、2 MB 上限与 JSON 解析错误映射；
+  - `memory.test.js`：抽取输出解析（纯 JSON、代码块、包裹文本与各类错误形状）、抽取消息构造（仅含 active 事实与新增对话、含反注入规则）、抽取窗口选择（游标、问候语、窗口上限）、规则工具（key 规范化、置信度夹取、摘要截断、敏感信息判断）、应用抽取（字段校验与截断、来源过滤、敏感信息整条丢弃、去重与冲突覆盖、update / remove、上限淘汰、摘要更新与截断、不修改入参）、落库失败原子性、归档前 flush 超时静默跳过、记忆段渲染（分类优先级、置信度阈值、预算、开关）与系统提示顺序、GET / 忘记 / 清空 / 跨玩家隔离、手动抽取同步返回与注入下一轮提示、限流（每会话每分钟 3 次）、已结束 / 已归档 409、超时 504、自动抽取不阻塞对话、并发抽取复用同一任务、存档读档携带记忆、每 4 轮自动抽取与失败重试计数、连续 3 次失败降级 warn 且日志不含正文、流式回复后自动抽取、归档前尽力抽取、关闭开关行为。
+- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话、存档与记忆 API 封装（参数、分页、导出文件名解析、记忆查看 / 忘记 / 清空 / 抽取）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、记忆工具（分类分组 / 排序、空态与错误文案、时间格式化）、角色主题与剧情文案配置（含记忆分类顺序）等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包。
 
 ---
 
@@ -1186,9 +1290,9 @@ npm run build
 - `node --watch` 只监听源码文件，不会因为 `.env` 变化而重启，请手动重启后端；
 - 如果同时在 `backend/.env` 与根目录 `.env` 中配置了同名变量，`backend/.env` 优先。
 
-### 9. 清除浏览器数据 / 换浏览器后，之前的会话和存档都不见了
+### 9. 清除浏览器数据 / 换浏览器后，之前的会话、存档和记忆都不见了
 
-玩家身份保存在浏览器的 `localStorage["echoes.playerId.v1"]` 中。清除站点数据、使用无痕模式、换浏览器或换设备后，前端会生成一个新的玩家标识，后端会把它当作新玩家，因此看不到旧数据；旧数据仍保存在服务器的 `backend/data/players/<旧 playerId>/` 目录下。当前版本没有账号登录或玩家标识导入功能，这是演示级设计的已知限制。若要在同一浏览器中恢复访问，可在清除数据前记录下 `localStorage` 中的 `echoes.playerId.v1` 值，并手动写回；若只是更换浏览器，也可以用同样方式复制该值。
+玩家身份保存在浏览器的 `localStorage["echoes.playerId.v1"]` 中。清除站点数据、使用无痕模式、换浏览器或换设备后，前端会生成一个新的玩家标识，后端会把它当作新玩家，因此看不到旧数据（包括随会话保存的长期记忆）；旧数据仍保存在服务器的 `backend/data/players/<旧 playerId>/` 目录下。当前版本没有账号登录或玩家标识导入功能，这是演示级设计的已知限制。若要在同一浏览器中恢复访问，可在清除数据前记录下 `localStorage` 中的 `echoes.playerId.v1` 值，并手动写回；若只是更换浏览器，也可以用同样方式复制该值。
 
 ### 10. 提示「会话正在生成回复，请稍后再试」或「上一条回复还在生成中」
 
@@ -1203,7 +1307,7 @@ npm run build
 
 ### 12. 页面提示「当前为本地模式，剧情与云端存档不可用」
 
-说明前端连接后端失败（后端未启动、网络错误、后端版本过旧没有 `/api/sessions` 等接口，或旧对话迁移失败），应用已回退到浏览器本地模式。此时对话仍可使用，但不会保存到服务端，也无法存档 / 读档 / 查看故事档案。请启动或升级后端后刷新页面；若提示「旧对话迁移失败」，刷新页面会自动重试迁移。
+说明前端连接后端失败（后端未启动、网络错误、后端版本过旧没有 `/api/sessions` 等接口，或旧对话迁移失败），应用已回退到浏览器本地模式。此时对话仍可使用，但不会保存到服务端，也无法存档 / 读档 / 查看故事档案，「TA 记得的你」记忆面板不可用。请启动或升级后端后刷新页面；若提示「旧对话迁移失败」，刷新页面会自动重试迁移。
 
 ### 13. 旧版保存在浏览器里的对话去哪了
 
@@ -1217,6 +1321,16 @@ npm run build
 
 编辑 `backend/.env` 中的 `API_BASE_URL` 与 `MODEL_NAME` 为服务商文档给出的 OpenAI 兼容地址与模型名，`API_KEY` 换成对应的 Key，重启后端即可，无需修改任何代码。
 
+### 16. 「TA 记得的你」里没有记忆 / 记忆没有及时更新
+
+- 记忆不是逐句记录，而是每 4 个用户回合（`MEMORY_EXTRACT_EVERY_TURNS`）在回复完成后由模型异步整理一次，因此刚聊的内容可能要等几轮后才会出现；也可以随时点击面板里的「让 TA 回想一下」立即抽取；
+- 抽取需要后端已配置 `API_KEY`；如果模型调用失败或输出无法解析，本轮抽取会整体跳过并保留回合计数，下一轮对话结束后自动重试，连续失败会在后端日志中记录 `[memory] extraction failed`（只含错误分类，不含正文）；
+- 如果提示「记忆抽取超时了，请稍后再试」（`MEMORY_TIMEOUT`）：抽取是**非流式**请求，需要等模型把整段 JSON 生成完才返回，通常比流式聊天慢很多（部分推理型模型或代理可能需要 10–20 秒以上），而默认超时只有 8000ms。请在 `backend/.env` 中调大 `MEMORY_EXTRACT_TIMEOUT_MS`（例如 `30000`，最大 `60000`）并重启后端；也可以把 `MEMORY_MODEL_NAME` 设为更快的模型专用于抽取。注意自动抽取与手动抽取共用该超时，归档前 flush 最多只等 2 秒，慢模型下可能被静默跳过；
+- 只收录模型判断值得长期记住的内容（称呼、边界、经历、关系、目标、偏好等），敏感信息（证件号、银行卡号、密码、验证码、住址等）会被服务端主动丢弃；
+- 如果提示「让 TA 回想的次数太频繁了」，说明触发了手动抽取限流（每会话每分钟最多 3 次），等待提示秒数后再试；
+- 如果提示「这段故事已经结束或归档，不能再让 TA 回想」或抽取返回 409，说明当前会话已不是进行中状态：已结束 / 已归档的会话只能查看、忘记或清空记忆；读档后恢复的快照会带回当时的记忆；
+- 想删除某条记忆可点击对应事实的「忘记」，想全部重来可点「清空记忆」（只清空记忆，不影响对话记录）；记忆内容只保存在服务端会话文件中，关闭 `MEMORY_ENABLED=false` 后不再抽取也不再注入。
+
 ---
 
 ## 自定义与扩展
@@ -1229,7 +1343,7 @@ npm run build
 
 ### 修改剧情元数据
 
-- 章节、任务、结局与好感区间定义在 `backend/src/story/metadata.js`（接口返回与 Prompt 使用），前端展示用的标题文案在 `frontend/src/config/story.js`。两处需保持 ID 一致。Phase 1 中这些数据只用于展示，不会驱动剧情推进。
+- 章节、任务、结局与好感区间定义在 `backend/src/story/metadata.js`（接口返回与 Prompt 使用），前端展示用的标题文案在 `frontend/src/config/story.js`。两处需保持 ID 一致。Phase 3 之前这些数据只用于展示，不会驱动剧情推进。
 
 ### 替换角色立绘
 
@@ -1250,16 +1364,16 @@ npm run build
 
 ### 调整数量与预算限制
 
-- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流等）；
-- 固定限制集中在 `backend/src/config/limits.js`，前端对应的展示常量在 `frontend/src/config/constants.js`，修改时请保持两端一致。
+- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流、`MEMORY_*` 记忆抽取频率 / 上限 / 预算 / 阈值 / 超时 / 模型 / 温度等）；
+- 固定限制集中在 `backend/src/config/limits.js`（含记忆抽取窗口、手动抽取限流、归档前 flush 等待、事实字段长度等常量），前端对应的展示常量在 `frontend/src/config/constants.js`，修改时请保持两端一致。
 
 ---
 
 ## 已知说明
 
-- **开发阶段**：Phase 0（会话底座）与 Phase 1（存档系统）已完成；长期记忆（Phase 2）、剧情引擎（Phase 3）与后日谈（Phase 3.5）仅完成了数据结构、Prompt 渲染、存储方法、部分接口与前端 API 预留，尚未接入聊天链路与界面。因此当前 `memory.facts`、`story.affinity`、`story.log` 等字段保持默认值，`done.story` 恒为空数组，会话不会进入 `ended` 状态，带 `aft_` 会话的聊天请求固定返回 `AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；
+- **开发阶段**：Phase 0（会话底座）、Phase 1（存档系统）与 Phase 2（长期记忆）已完成；剧情引擎（Phase 3）与后日谈（Phase 3.5）仅完成了数据结构、Prompt 渲染、存储方法与部分接口预留，尚未接入聊天链路与界面。因此 `memory` 字段已由 Phase 2 自动维护，而 `story.affinity`、`story.log` 等字段仍保持默认值，`done.story` 恒为空数组，会话不会进入 `ended` 状态，带 `aft_` 会话的聊天请求固定返回 `AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；后日谈记忆隔离将在 Phase 3.5 实现；
 - 回复采用 SSE 流式返回：模型开启 `stream: true`，后端逐段转发模型接口推送的增量，前端通过显示队列逐字弹出展示（标点后短暂停顿），支持随时停止生成并保留已展示内容；等待首段回复时显示「正在组织语言…」；
 - 限流、会话「生成中」占用标记均为单进程内存实现，适用于单实例部署；多实例部署时应替换为共享存储（如 Redis）；
-- 玩家数据以本地 JSON 文件保存在后端 `DATA_DIR` 中，按 `X-Player-Id` 隔离；`X-Player-Id` 不是登录鉴权，清除浏览器数据会丢失访问旧数据的凭据；
-- 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面、使用会话与存档功能，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示；
-- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`、`docs/02-story-engine.md`、`docs/04-afterstory.md`。
+- 玩家数据以本地 JSON 文件保存在后端 `DATA_DIR` 中，按 `X-Player-Id` 隔离；`X-Player-Id` 不是登录鉴权，清除浏览器数据会丢失访问旧数据的凭据。本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。长期记忆属于玩家数据的一部分，同样按玩家与会话隔离保存，不出现在日志或错误响应中，并可通过记忆面板或 `DELETE /api/player` 删除；
+- 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面、使用会话与存档功能，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示（长期记忆的自动 / 手动抽取也会静默跳过或返回 `MEMORY_EXTRACT_FAILED`）；
+- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`（Phase 2，实现备注见第 17–19 节）、`docs/02-story-engine.md`、`docs/04-afterstory.md`。

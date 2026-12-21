@@ -120,20 +120,36 @@ export function createLlmClient(config, { OpenAIImpl = OpenAI } = {}) {
 
     /**
      * @param {Array<{role: 'system'|'user'|'assistant', content: string}>} messages
+     * @param {{ model?: string, temperature?: number, maxTokens?: number, timeoutMs?: number, signal?: AbortSignal }} [options]
      * @returns {Promise<string>}
      */
-    async generateReply(messages) {
+    async generateReply(messages, options = {}) {
       if (!client) throw new ModelCallError('not_configured');
+
+      const requestOptions = {};
+      if (Number.isFinite(options.timeoutMs) && options.timeoutMs > 0) {
+        requestOptions.timeout = options.timeoutMs;
+      }
+      if (options.signal) requestOptions.signal = options.signal;
+      const hasRequestOptions = Object.keys(requestOptions).length > 0;
 
       let completion;
       try {
-        completion = await client.chat.completions.create({
-          model: config.modelName,
-          messages,
-          temperature: config.modelTemperature,
-          max_tokens: config.modelMaxTokens,
-          stream: false,
-        });
+        completion = await client.chat.completions.create(
+          {
+            model: options.model || config.modelName,
+            messages,
+            temperature:
+              typeof options.temperature === 'number'
+                ? options.temperature
+                : config.modelTemperature,
+            max_tokens: Number.isFinite(options.maxTokens)
+              ? options.maxTokens
+              : config.modelMaxTokens,
+            stream: false,
+          },
+          hasRequestOptions ? requestOptions : undefined,
+        );
       } catch (error) {
         throw classifyModelError(error);
       }

@@ -37,6 +37,8 @@ function makeConfig(overrides = {}) {
     rateLimitMaxRequests: 1000,
     rateLimitWindowMs: 60000,
     playerStore: 'memory',
+    // 本文件聚焦会话与聊天流程；长期记忆由 memory.test.js 单独覆盖
+    memoryEnabled: false,
     ...overrides,
   };
 }

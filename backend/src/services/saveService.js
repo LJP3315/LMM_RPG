@@ -147,7 +147,13 @@ function validateSnapshotShape(save) {
   return snapshot;
 }
 
-export function createSaveService({ store, config, logger = console, busyTracker = null }) {
+export function createSaveService({
+  store,
+  config,
+  logger = console,
+  busyTracker = null,
+  memoryService = null,
+}) {
   const maxSaves = config?.maxSavesPerPlayer ?? LIMITS.MAX_SAVES_PER_PLAYER;
   const maxAutoBackups = LIMITS.MAX_AUTO_BACKUPS;
   const maxSessions = config?.maxSessionsPerPlayer ?? LIMITS.MAX_SESSIONS_PER_PLAYER;
@@ -381,6 +387,17 @@ export function createSaveService({ store, config, logger = console, busyTracker
 
           let archivedSessionId = null;
           if (activeSession) {
+            // 归档旧会话前尽力抽取一次记忆；随后重新读取，避免旧对象覆盖抽取结果
+            try {
+              await memoryService?.flushBeforeArchive(playerId, activeSession.id);
+            } catch {
+              // 记忆抽取失败不影响读档
+            }
+            const refreshed = await store.readSession(playerId, activeSession.id);
+            if (refreshed) {
+              activeSession = refreshed;
+              ensureSessionShape(activeSession);
+            }
             activeSession.status = 'archived';
             activeSession.updatedAt = now;
             await store.writeSession(playerId, activeSession);

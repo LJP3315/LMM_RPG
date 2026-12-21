@@ -109,7 +109,12 @@ function statusError(status) {
   });
 }
 
-export function createSessionService({ store, config, logger = console }) {
+export function createSessionService({
+  store,
+  config,
+  logger = console,
+  memoryService = null,
+}) {
   const maxSessions = config?.maxSessionsPerPlayer ?? LIMITS.MAX_SESSIONS_PER_PLAYER;
   const maxMessages = config?.maxSessionMessages ?? LIMITS.MAX_SESSION_MESSAGES;
   const titleMaxLength = config?.sessionTitleMaxLength ?? LIMITS.SESSION_TITLE_MAX_LENGTH;
@@ -182,6 +187,14 @@ export function createSessionService({ store, config, logger = console }) {
         }
 
         const now = nowIso();
+        // 归档旧会话前尽力抽取一次记忆；随后重新读取，避免旧对象覆盖抽取结果
+        if (activeSummary) {
+          try {
+            await memoryService?.flushBeforeArchive(playerId, activeSummary.id);
+          } catch {
+            // 记忆抽取失败不影响新建会话
+          }
+        }
         const oldActive = activeSummary
           ? await store.readSession(playerId, activeSummary.id)
           : null;
@@ -344,6 +357,16 @@ export function createSessionService({ store, config, logger = console }) {
       }
 
       return store.withPlayerLock(playerId, async () => {
+        if (status === 'archived') {
+          const current = await store.readSession(playerId, sessionId);
+          if (current && current.status === 'active') {
+            try {
+              await memoryService?.flushBeforeArchive(playerId, sessionId);
+            } catch {
+              // 记忆抽取失败不影响归档
+            }
+          }
+        }
         const session = await loadSessionOrThrow(playerId, sessionId);
         const now = nowIso();
         if (nextTitle !== undefined) session.title = nextTitle;
@@ -437,6 +460,11 @@ export function createSessionService({ store, config, logger = console }) {
         session.messages.push(userMessage);
         session.story.totalUserTurns = (session.story.totalUserTurns ?? 0) + 1;
         session.story.userTurnsInChapter = (session.story.userTurnsInChapter ?? 0) + 1;
+        session.memory.turnsSinceExtraction = (Number.isFinite(
+          session.memory.turnsSinceExtraction,
+        )
+          ? session.memory.turnsSinceExtraction
+          : 0) + 1;
         session.stats = computeStats(session.messages);
         session.updatedAt = now;
 

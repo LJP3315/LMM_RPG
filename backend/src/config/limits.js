@@ -62,6 +62,21 @@ export const LIMITS = Object.freeze({
   MEMORY_PROMPT_BUDGET: 800,
   /** 注入 prompt 的记忆摘要预算（字符） */
   MEMORY_SUMMARY_PROMPT_BUDGET: 400,
+  /** 每 N 个用户回合触发一次自动抽取 */
+  MEMORY_EXTRACT_EVERY_TURNS: 4,
+  /** 每次抽取最多读取的消息数 */
+  MEMORY_EXTRACT_WINDOW_MESSAGES: 8,
+  /** 低于此置信度的事实不注入 prompt */
+  MEMORY_CONFIDENCE_THRESHOLD: 0.6,
+  /** 手动抽取/后日谈抽取超时（毫秒） */
+  MEMORY_EXTRACT_TIMEOUT_MS: 8000,
+  /** 结局/归档前尽力抽取的超时（毫秒） */
+  MEMORY_ARCHIVE_FLUSH_TIMEOUT_MS: 2000,
+  /** 手动抽取每个会话的限流窗口（毫秒）与次数 */
+  MEMORY_MANUAL_RATE_LIMIT_WINDOW_MS: 60000,
+  MEMORY_MANUAL_RATE_LIMIT_MAX: 3,
+  /** 抽取请求的 max_tokens */
+  MEMORY_EXTRACT_MAX_TOKENS: 1200,
 
   // ---- 剧情 ----
   /** 注入 prompt 的剧情段总预算（字符） */

@@ -62,6 +62,16 @@ export const FACT_CATEGORY_LABELS = Object.freeze({
   boundary: '边界',
 });
 
+/** 记忆面板的分组顺序（与 backend/src/services/memoryRules.js 的 FACT_CATEGORY_ORDER 一致） */
+export const FACT_CATEGORY_ORDER = Object.freeze([
+  'boundary',
+  'identity',
+  'event',
+  'relationship',
+  'goal',
+  'preference',
+]);
+
 function getCharacterStory(characterId) {
   return STORY_METADATA[characterId] ?? null;
 }

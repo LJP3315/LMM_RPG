@@ -135,6 +135,31 @@ async function handleStream({ res, chatService, logger, character, message, hist
   writeSseEvent(res, 'done', { reply });
 }
 
+/**
+ * 回复落盘后触发异步记忆抽取（不阻塞响应，失败不影响对话）。
+ */
+function triggerMemoryExtraction({ memoryService, logger, playerId, sessionId, character }) {
+  if (!memoryService || typeof memoryService.maybeAutoExtract !== 'function') return;
+  const logFailure = (error) => {
+    logger.error?.('[chat] memory auto extract failed', {
+      code: error?.code ?? null,
+      characterId: character?.id ?? null,
+      sessionId,
+    });
+  };
+  try {
+    const task = memoryService.maybeAutoExtract({
+      playerId,
+      sessionId,
+      characterId: character?.id,
+      characterName: character?.name,
+    });
+    if (task && typeof task.catch === 'function') task.catch(logFailure);
+  } catch (error) {
+    logFailure(error);
+  }
+}
+
 function buildSessionDonePayload({
   session,
   reply,
@@ -159,6 +184,7 @@ async function handleSessionStream({
   res,
   chatService,
   sessionService,
+  memoryService = null,
   logger,
   playerId,
   character,
@@ -271,6 +297,13 @@ async function handleSessionStream({
       assistantMessageId: saved.message.id,
     }),
   );
+  triggerMemoryExtraction({
+    memoryService,
+    logger,
+    playerId,
+    sessionId,
+    character,
+  });
 }
 
 /**
@@ -282,6 +315,8 @@ async function handleSessionChat({
   validated,
   chatService,
   sessionService,
+  memoryService = null,
+  memoryOptions = null,
   busyTracker,
   logger,
   afterstoryEnabled = true,
@@ -345,6 +380,7 @@ async function handleSessionChat({
       session,
       currentMessageId: userMessage.id,
       excludeMessageIds: interruptedAssistant ? [interruptedAssistant.id] : [],
+      memoryOptions,
     });
     // 当前用户消息内容以服务端落盘的为准（重试时避免客户端篡改上下文）
     prompt.message = userMessage.content;
@@ -354,6 +390,7 @@ async function handleSessionChat({
         res,
         chatService,
         sessionService,
+        memoryService,
         logger,
         playerId,
         character,
@@ -394,6 +431,13 @@ async function handleSessionChat({
         assistantMessageId: saved.message.id,
       }),
     });
+    triggerMemoryExtraction({
+      memoryService,
+      logger,
+      playerId,
+      sessionId,
+      character,
+    });
   } finally {
     busyTracker.release(sessionId);
   }
@@ -404,6 +448,8 @@ export function createChatRouter({
   rateLimiter,
   logger = console,
   sessionService = null,
+  memoryService = null,
+  memoryOptions = null,
   busyTracker = null,
   afterstoryEnabled = true,
 }) {
@@ -428,6 +474,8 @@ export function createChatRouter({
         validated,
         chatService,
         sessionService,
+        memoryService,
+        memoryOptions,
         busyTracker,
         logger,
         afterstoryEnabled,

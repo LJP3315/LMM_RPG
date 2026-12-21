@@ -1,9 +1,9 @@
 # Echoes RPG 化改造设计文档
 
-> 版本：v0.3（设计稿 + Phase 0 / Phase 1 实现备注）
+> 版本：v0.4（设计稿 + Phase 0 / Phase 1 / Phase 2 实现备注）
 > 日期：2026-12-21
 > 范围：长期记忆、剧情引擎、存档系统、后日谈，以及共用的服务端会话底座
-> 实现状态：Phase 0（会话底座）与 Phase 1（存档系统）已实现，实现备注见 [architecture-foundation.md](architecture-foundation.md) 第 15–16 节、[03-save-system.md](03-save-system.md) 第 14–15 节，以及其余文档末尾的“Phase 0 / Phase 1 预置”备注；Phase 2、Phase 3、Phase 3.5 待开发。
+> 实现状态：Phase 0（会话底座）、Phase 1（存档系统）与 Phase 2（长期记忆）已实现，实现备注见 [architecture-foundation.md](architecture-foundation.md) 第 15–16 节、[03-save-system.md](03-save-system.md) 第 14–15 节、[01-long-term-memory.md](01-long-term-memory.md) 第 17–19 节，以及其余文档末尾的“Phase 0 / Phase 1 预置”备注；Phase 3、Phase 3.5 待开发。
 
 ---
 
@@ -138,7 +138,7 @@ flowchart LR
 
 > 最小可交付版本可以先把剧情判定降级为“关键词 + 条件”，不做 LLM 判定；这样 Phase 3 可以压缩到 1.5 天左右。
 
-> 当前进度（v0.3，2026-12-21）：Phase 0 会话底座与 Phase 1 存档系统已完成并通过自动化测试（后端 `node --test` 102 项、前端 `vitest` 270 项，前端 `vite build` 通过）。Phase 0 顺带完成了后续模块的静态底座：长期记忆数据结构与 Prompt 渲染、剧情元数据与 Prompt 渲染、`GET /api/sessions/:sessionId/story`、后日谈存储方法 / `aft_` 存档只读拦截 / 后日谈 Prompt 渲染与预留前端 API。下一步为 Phase 2 长期记忆。
+> 当前进度（v0.4，2026-12-21）：Phase 0 会话底座、Phase 1 存档系统与 Phase 2 长期记忆已完成并通过自动化测试（后端 `node --test` 133 项、前端 `vitest` 282 项，前端 `vite build` 通过）。Phase 2 新增记忆抽取 Prompt 与解析、`memoryService`（触发、校验、去重/冲突、淘汰、原子落库、失败计数与隐私日志）、记忆 API 与手动抽取限流、聊天链路自动抽取与归档前 flush，以及前端记忆面板「TA 记得的你」（查看、忘记、清空、手动抽取）。下一步为 Phase 3 剧情引擎。
 
 ---
 

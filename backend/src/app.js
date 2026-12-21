@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { loadConfig } from './config/env.js';
+import { LIMITS } from './config/limits.js';
 import { AppError } from './errors.js';
 import { createLlmClient } from './services/llmClient.js';
 import { createChatService } from './services/chatService.js';
@@ -9,12 +10,14 @@ import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.j
 import { createCharactersRouter } from './routes/characters.js';
 import { createChatRouter } from './routes/chat.js';
 import { createHealthRouter } from './routes/health.js';
+import { createMemoriesRouter } from './routes/memories.js';
 import { createPlayerRouter } from './routes/player.js';
 import { createSessionsRouter } from './routes/sessions.js';
 import { createMigrateRouter } from './routes/migrate.js';
 import { createSavesRouter } from './routes/saves.js';
 import { createFilePlayerStore, createMemoryPlayerStore } from './storage/playerStore.js';
 import { createPlayerService } from './services/playerService.js';
+import { createMemoryService } from './services/memoryService.js';
 import { createSessionService } from './services/sessionService.js';
 import { createMigrationService } from './services/migrationService.js';
 import { createSessionBusyTracker } from './services/busyTracker.js';
@@ -43,7 +46,18 @@ export function createApp({
       : createFilePlayerStore({ dataDir: config.dataDir, logger }));
 
   const playerService = createPlayerService({ store: activeStore });
-  const sessionService = createSessionService({ store: activeStore, config, logger });
+  const memoryService = createMemoryService({
+    llmClient: activeLlmClient,
+    store: activeStore,
+    config,
+    logger,
+  });
+  const sessionService = createSessionService({
+    store: activeStore,
+    config,
+    logger,
+    memoryService,
+  });
   const migrationService = createMigrationService({ store: activeStore, config, logger });
   const busyTracker = createSessionBusyTracker();
   const saveService = createSaveService({
@@ -51,6 +65,16 @@ export function createApp({
     config,
     logger,
     busyTracker,
+    memoryService,
+  });
+  const memoryExtractRateLimiter = createRateLimiter({
+    windowMs:
+      config.memoryManualRateLimitWindowMs ?? LIMITS.MEMORY_MANUAL_RATE_LIMIT_WINDOW_MS,
+    max: config.memoryManualRateLimitMax ?? LIMITS.MEMORY_MANUAL_RATE_LIMIT_MAX,
+    keyGenerator: (req) => `memory-extract:${req.playerId}:${req.params.sessionId}`,
+    code: 'MEMORY_EXTRACT_RATE_LIMITED',
+    message: (retryAfterSeconds) =>
+      `让 TA 回想的次数太频繁了，休息 ${retryAfterSeconds} 秒再试一次吧。`,
   });
   const saveExportService = createSaveExportService({
     store: activeStore,
@@ -121,6 +145,13 @@ export function createApp({
   app.use('/api/characters', createCharactersRouter());
   app.use('/api/player', createPlayerRouter({ playerService }));
   app.use('/api/sessions', createSessionsRouter({ sessionService }));
+  app.use(
+    '/api/sessions',
+    createMemoriesRouter({
+      memoryService,
+      rateLimiter: memoryExtractRateLimiter,
+    }),
+  );
   app.use('/api/migrate', createMigrateRouter({ migrationService }));
   app.use(
     '/api/saves',
@@ -151,6 +182,8 @@ export function createApp({
       chatService: activeChatService,
       rateLimiter: chatLimiters,
       sessionService,
+      memoryService,
+      memoryOptions: memoryService.getPromptOptions(),
       busyTracker,
       logger,
       afterstoryEnabled: config.afterstoryEnabled !== false,

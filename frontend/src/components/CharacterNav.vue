@@ -10,9 +10,11 @@ const props = defineProps({
   characters: { type: Array, required: true },
   activeId: { type: String, required: true },
   conversations: { type: Object, default: () => ({}) },
+  memoryDisabled: { type: Boolean, default: false },
+  memoryTitle: { type: String, default: '' },
 });
 
-const emit = defineEmits(['select', 'back', 'archive']);
+const emit = defineEmits(['select', 'back', 'archive', 'memory']);
 
 function previewOf(character) {
   const slot = props.conversations[character.id];
@@ -85,6 +87,18 @@ function onSelect(characterId) {
       <AppIcon name="sparkles" :size="14" />
       <span>对话与存档仅当前浏览器可访问，清除浏览器数据后将无法找回。</span>
     </div>
+
+    <button
+      type="button"
+      class="char-nav__memory"
+      :disabled="memoryDisabled"
+      :aria-label="memoryTitle || 'TA 记得的你'"
+      :title="memoryTitle || 'TA 记得的你'"
+      @click="emit('memory')"
+    >
+      <AppIcon name="memory" :size="17" />
+      <span>TA 记得的你</span>
+    </button>
 
     <button
       type="button"
@@ -322,6 +336,7 @@ function onSelect(characterId) {
   color: var(--accent);
 }
 
+.char-nav__memory,
 .char-nav__archive {
   display: flex;
   align-items: center;
@@ -340,16 +355,24 @@ function onSelect(characterId) {
   transition:
     background 0.25s ease,
     border-color 0.25s ease,
+    opacity 0.25s ease,
     transform 0.25s var(--ease-out);
 }
 
-.char-nav__archive:hover {
+.char-nav__memory:hover:not(:disabled),
+.char-nav__archive:hover:not(:disabled) {
   background: rgba(var(--accent-rgb), 0.2);
   border-color: rgba(var(--accent-rgb), 0.55);
 }
 
-.char-nav__archive:active {
+.char-nav__memory:active:not(:disabled),
+.char-nav__archive:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.char-nav__memory:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .char-nav__back {
@@ -450,6 +473,7 @@ function onSelect(characterId) {
     font-size: 13px;
   }
 
+  .char-nav__memory,
   .char-nav__archive,
   .char-nav__back {
     flex: none;
@@ -459,10 +483,12 @@ function onSelect(characterId) {
     border-radius: 13px;
   }
 
+  .char-nav__memory,
   .char-nav__archive {
     margin-bottom: 0;
   }
 
+  .char-nav__memory span,
   .char-nav__archive span,
   .char-nav__back span {
     display: none;

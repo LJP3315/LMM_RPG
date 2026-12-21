@@ -1,23 +1,15 @@
 import { LIMITS } from '../config/limits.js';
 import { sanitizeHistory } from '../validation/chat.js';
 import { getAffinityBand, getChapter, getQuest } from '../story/metadata.js';
-
-const CATEGORY_WEIGHTS = Object.freeze({
-  boundary: 10,
-  identity: 9,
-  event: 8,
-  relationship: 7,
-  goal: 6,
-  preference: 5,
-});
+import { FACT_CATEGORY_WEIGHTS as CATEGORY_WEIGHTS } from './memoryRules.js';
 
 const MANDATORY_CATEGORIES = new Set(['boundary', 'identity']);
-const FACT_MIN_CONFIDENCE = 0.6;
+const FACT_MIN_CONFIDENCE = LIMITS.MEMORY_CONFIDENCE_THRESHOLD;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const MEMORY_HEADING = '【关于玩家的长期记忆】';
 const MEMORY_NOTE =
-  '（以下是你记得的关于玩家的事，只在自然相关时使用，不要逐条复述，不要编造未记录的内容）';
+  '（以下是你记得的关于玩家的事，只在自然相关时使用，不要逐条复述，不要编造未记录的内容；如果记忆与玩家当前说法冲突，以当前说法为准，不要坚持旧记忆）';
 
 export const STORY_RULES = [
   '【剧情规则】',
@@ -84,10 +76,19 @@ function scoreFact(fact, now) {
  */
 export function renderMemorySection(
   memory,
-  { budget = LIMITS.MEMORY_PROMPT_BUDGET, now = Date.now() } = {},
+  {
+    budget = LIMITS.MEMORY_PROMPT_BUDGET,
+    now = Date.now(),
+    minConfidence = FACT_MIN_CONFIDENCE,
+    enabled = true,
+  } = {},
 ) {
+  if (enabled === false) return '';
   if (!memory || typeof memory !== 'object') return '';
 
+  const threshold = typeof minConfidence === 'number' && Number.isFinite(minConfidence)
+    ? minConfidence
+    : FACT_MIN_CONFIDENCE;
   const summary = sanitizeBlock(memory.summary ?? '', LIMITS.MAX_MEMORY_SUMMARY_LENGTH);
   const rawFacts = Array.isArray(memory.facts) ? memory.facts : [];
   const eligible = rawFacts
@@ -97,7 +98,7 @@ export function renderMemorySection(
         typeof fact === 'object' &&
         fact.status === 'active' &&
         typeof fact.confidence === 'number' &&
-        fact.confidence >= FACT_MIN_CONFIDENCE,
+        fact.confidence >= threshold,
     )
     .map((fact) => ({
       key: sanitizeInline(fact.key, LIMITS.MAX_FACT_KEY_LENGTH),
@@ -306,13 +307,28 @@ export function buildSystemPrompt({
   mode = 'normal',
   ending = null,
   now = Date.now(),
+  memoryOptions = null,
 } = {}) {
   const sections = [];
   if (typeof character?.systemPrompt === 'string' && character.systemPrompt) {
     sections.push(character.systemPrompt);
   }
 
-  const memorySection = renderMemorySection(memory, { now });
+  const memorySection = renderMemorySection(memory, {
+    now,
+    ...(memoryOptions && typeof memoryOptions === 'object'
+      ? {
+          enabled: memoryOptions.enabled !== false,
+          ...(Number.isFinite(memoryOptions.budget) ? { budget: memoryOptions.budget } : {}),
+          ...(Number.isFinite(memoryOptions.minConfidence)
+            ? { minConfidence: memoryOptions.minConfidence }
+            : {}),
+          ...(Number.isFinite(memoryOptions.threshold)
+            ? { minConfidence: memoryOptions.threshold }
+            : {}),
+        }
+      : {}),
+  });
   if (memorySection) sections.push(memorySection);
 
   if (mode === 'afterstory') {
@@ -367,6 +383,7 @@ export function buildPrompt({
   mode = 'normal',
   ending = null,
   now = Date.now(),
+  memoryOptions = null,
 } = {}) {
   const messages = Array.isArray(session?.messages) ? session.messages : [];
   let message = null;
@@ -388,6 +405,7 @@ export function buildPrompt({
     mode,
     ending,
     now,
+    memoryOptions,
   });
 
   return { systemPrompt, history, message };

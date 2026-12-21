@@ -36,6 +36,8 @@ function makeConfig(overrides = {}) {
     rateLimitMaxRequests: 1000,
     rateLimitWindowMs: 60000,
     playerStore: 'memory',
+    // 本文件聚焦存档系统；长期记忆由 memory.test.js 单独覆盖
+    memoryEnabled: false,
     ...overrides,
   };
 }

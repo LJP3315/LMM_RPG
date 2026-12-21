@@ -37,6 +37,8 @@ const ICONS = {
   'chevron-down': '<path d="M6 9.5l6 6 6-6"/>',
   folder:
     '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-11Z"/>',
+  memory:
+    '<path d="M12 20.2c-1.7-1.1-7-4.9-7-9.4A4 4 0 0 1 12 8a4 4 0 0 1 7 2.8c0 4.5-5.3 8.3-7 9.4Z"/>',
 };
 
 const markup = computed(() => ICONS[props.name] || '');

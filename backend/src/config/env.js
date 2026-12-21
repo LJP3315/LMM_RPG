@@ -102,6 +102,48 @@ export function loadConfig(env = process.env) {
       min: 1,
       max: 720,
     }),
+
+    // ---- 长期记忆（Phase 2） ----
+    memoryEnabled: toBool(env.MEMORY_ENABLED, true),
+    memoryExtractEveryTurns: toInt(
+      env.MEMORY_EXTRACT_EVERY_TURNS,
+      LIMITS.MEMORY_EXTRACT_EVERY_TURNS,
+      { min: 1, max: 50 },
+    ),
+    memoryExtractWindowMessages: toInt(
+      env.MEMORY_EXTRACT_WINDOW_MESSAGES,
+      LIMITS.MEMORY_EXTRACT_WINDOW_MESSAGES,
+      { min: 2, max: 100 },
+    ),
+    memoryMaxFacts: toInt(env.MEMORY_MAX_FACTS, LIMITS.MAX_MEMORY_ACTIVE_FACTS, {
+      min: 1,
+      max: LIMITS.MAX_MEMORY_FACTS,
+    }),
+    memoryPromptBudgetChars: toInt(
+      env.MEMORY_PROMPT_BUDGET_CHARS,
+      LIMITS.MEMORY_PROMPT_BUDGET,
+      { min: 100, max: 5000 },
+    ),
+    memorySummaryMaxChars: toInt(
+      env.MEMORY_SUMMARY_MAX_CHARS,
+      LIMITS.MAX_MEMORY_SUMMARY_LENGTH,
+      { min: 50, max: 2000 },
+    ),
+    memoryConfidenceThreshold: toFloat(
+      env.MEMORY_CONFIDENCE_THRESHOLD,
+      LIMITS.MEMORY_CONFIDENCE_THRESHOLD,
+      { min: 0, max: 1 },
+    ),
+    memoryExtractTimeoutMs: toInt(
+      env.MEMORY_EXTRACT_TIMEOUT_MS,
+      LIMITS.MEMORY_EXTRACT_TIMEOUT_MS,
+      { min: 1000, max: 60000 },
+    ),
+    memoryModelName:
+      String(env.MEMORY_MODEL_NAME ?? '').trim() ||
+      String(env.MODEL_NAME ?? '').trim() ||
+      'gpt-4o-mini',
+    memoryTemperature: toFloat(env.MEMORY_TEMPERATURE, 0, { min: 0, max: 2 }),
   };
 }
 

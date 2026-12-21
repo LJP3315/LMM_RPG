@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AFFINITY_BANDS,
   FACT_CATEGORY_LABELS,
+  FACT_CATEGORY_ORDER,
   SESSION_STATUS_LABELS,
   affinityBandOf,
   chapterTitleOf,
@@ -96,5 +97,17 @@ describe('label helpers', () => {
     }
     expect(factCategoryLabel('other')).toBe('记忆');
     expect(factCategoryLabel(undefined)).toBe('记忆');
+  });
+
+  it('orders fact categories consistently with the backend', () => {
+    expect(FACT_CATEGORY_ORDER).toEqual([
+      'boundary',
+      'identity',
+      'event',
+      'relationship',
+      'goal',
+      'preference',
+    ]);
+    expect([...FACT_CATEGORY_ORDER].sort()).toEqual(Object.keys(FACT_CATEGORY_LABELS).sort());
   });
 });

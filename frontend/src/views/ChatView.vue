@@ -7,6 +7,7 @@ import CharacterNav from '@/components/CharacterNav.vue';
 import CharacterStage from '@/components/CharacterStage.vue';
 import ChatComposer from '@/components/ChatComposer.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import MemoryPanel from '@/components/MemoryPanel.vue';
 import MessageBubble from '@/components/MessageBubble.vue';
 import SaveDialog from '@/components/SaveDialog.vue';
 import TypingIndicator from '@/components/TypingIndicator.vue';
@@ -33,6 +34,7 @@ const dialogBusy = ref(false);
 const saveOpen = ref(false);
 const saveBusy = ref(false);
 const saveError = ref('');
+const memoryOpen = ref(false);
 
 function readStageCollapsed() {
   try {
@@ -118,6 +120,21 @@ const saveDisabledReason = computed(() => {
   if (!chatStore.serverMode) return '当前为本地模式，剧情与云端存档不可用';
   if (pending.value) return '等待回复结束后再保存';
   if (!session.value || !sessionId.value) return '当前没有可保存的会话';
+  return '';
+});
+const canMemory = computed(
+  () => chatStore.serverMode && Boolean(sessionId.value) && Boolean(session.value),
+);
+const memoryDisabledReason = computed(() => {
+  if (!chatStore.serverMode) return '当前为本地模式，记忆功能不可用';
+  if (!session.value || !sessionId.value) return '还没有可以查看的记忆';
+  return '';
+});
+const memoryExtractDisabledReason = computed(() => {
+  if (sessionStatus.value === 'archived') return '这段故事已归档，不能再让 TA 回想。';
+  if (sessionStatus.value === 'ended') {
+    return '故事已经结束，不能再让 TA 回想；可以进入后日谈继续聊。';
+  }
   return '';
 });
 const defaultSaveName = computed(() =>
@@ -420,6 +437,15 @@ function closeSave() {
   saveError.value = '';
 }
 
+function openMemory() {
+  if (!canMemory.value) return;
+  memoryOpen.value = true;
+}
+
+function closeMemory() {
+  memoryOpen.value = false;
+}
+
 async function submitSave({ name, note }) {
   const id = characterId.value;
   if (!id || saveBusy.value) return;
@@ -446,6 +472,7 @@ watch(
     dialog.value = { open: false, type: '' };
     saveOpen.value = false;
     saveError.value = '';
+    memoryOpen.value = false;
     // 切换角色时先刷新旧角色缓冲并取消上一角色的待执行滚动
     chatStore.flushStreaming();
     cancelScheduledScroll();
@@ -557,9 +584,12 @@ onUnmounted(() => {
         :characters="characterStore.list"
         :active-id="characterId"
         :conversations="chatStore.conversations"
+        :memory-disabled="!canMemory"
+        :memory-title="memoryDisabledReason || 'TA 记得的你'"
         @select="onSelect"
         @back="goBack"
         @archive="onArchive"
+        @memory="openMemory"
       />
 
       <main class="chat-main" :class="{ 'is-stage-collapsed': stageCollapsed }">
@@ -790,6 +820,15 @@ onUnmounted(() => {
       :error="saveError"
       @submit="submitSave"
       @cancel="closeSave"
+    />
+
+    <MemoryPanel
+      :open="memoryOpen"
+      :session-id="sessionId"
+      :character-name="character?.name || ''"
+      :read-only="readOnly"
+      :extract-disabled-reason="memoryExtractDisabledReason"
+      @close="closeMemory"
     />
   </div>
 </template>

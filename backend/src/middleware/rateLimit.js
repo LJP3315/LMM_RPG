@@ -2,10 +2,21 @@
  * 轻量级内存固定窗口限流器（按 IP 计数）。
  * 单实例部署足够使用；多实例部署时应替换为 Redis 等共享存储方案。
  */
-export function createRateLimiter({ windowMs, max, keyGenerator } = {}) {
+export function createRateLimiter({
+  windowMs,
+  max,
+  keyGenerator,
+  code = 'RATE_LIMITED',
+  message,
+} = {}) {
   const hits = new Map();
   const resolveKey =
     keyGenerator ?? ((req) => req.ip || req.socket?.remoteAddress || 'unknown');
+  const resolveMessage = (retryAfterSeconds) => {
+    if (typeof message === 'function') return message(retryAfterSeconds);
+    if (typeof message === 'string' && message) return message;
+    return `消息发得太快了，休息 ${retryAfterSeconds} 秒再继续吧。`;
+  };
 
   // 定期清理过期计数，unref 避免阻止进程退出（测试环境友好）
   const cleanupTimer = setInterval(() => {
@@ -38,8 +49,8 @@ export function createRateLimiter({ windowMs, max, keyGenerator } = {}) {
       return res.status(429).json({
         success: false,
         error: {
-          code: 'RATE_LIMITED',
-          message: `消息发得太快了，休息 ${retryAfterSeconds} 秒再继续吧。`,
+          code,
+          message: resolveMessage(retryAfterSeconds),
           retryable: true,
         },
       });
