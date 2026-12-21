@@ -190,6 +190,7 @@ export const zhixiaStory = {
   judgeIntent: null,             // semantic 时必填
   summary: '你们约好了下一次见面。',
   epilogue: '雨是在傍晚停的。\n\n……（2–4 段结局正文，≤ 600 字）',
+  afterstoryPrompt: '雨停之后，你们约好了下周六一起去旧书店。知夏已经把那封信寄了出去，也终于愿意主动说出自己的心事；她依然有些害羞，但不再把话都藏在心里。',
 }
 ```
 
@@ -201,7 +202,8 @@ export const zhixiaStory = {
 - `semantic`：规则满足后再经 LLM 判定，失败或超时视为不触发；
 - 触发后写入 `endingId`，会话 `status` 变为 `ended`，不再接受新消息；
 - 结局正文 `epilogue` 由前端结局画面展示，不通过 LLM 生成，保证每次回顾一致；
-- 每个角色至少配置 2 个结局，且至少 1 个是 `auto`，保证在模型不可用时也能到达结局。
+- 每个角色至少配置 2 个结局，且至少 1 个是 `auto`，保证在模型不可用时也能到达结局；
+- 每个结局必须配置 `afterstoryPrompt`（≤ 300 字），描述结局之后的关系状态与可延续的日常线索，只在该结局的后日谈中注入，不通过 API 下发给前端；六个结局的建议文案见 [04-afterstory.md](04-afterstory.md) 第 6.4 节。
 
 ### 3.6 条件对象 Conditions
 
@@ -252,7 +254,7 @@ export const zhixiaStory = {
 - [ ] `semantic` 结局必须有 `judgeIntent`；
 - [ ] `advanceChapter` 目标 `order` 大于当前章节；
 - [ ] 每个角色至少 1 个事件、1 个任务、2 个结局，且至少 1 个 `auto` 结局；
-- [ ] 文本长度：`title` ≤ 20，`narration` ≤ 200，`epilogue` ≤ 600，`description` ≤ 100，`judgeIntent` ≤ 200；
+- [ ] 文本长度：`title` ≤ 20，`narration` ≤ 200，`epilogue` ≤ 600，`afterstoryPrompt` 非空且 ≤ 300，`description` ≤ 100，`judgeIntent` ≤ 200；
 - [ ] 效果数量 ≤ 10，单个 `note.ttlTurns` 在 1–50。
 
 ---
@@ -446,7 +448,8 @@ flowchart TD
 5. 检查结局候选（仅当前章节）：
    - 按 `priority` 降序；
    - `auto` 直接通过；`semantic` 需要额外 LLM 判定（与事件判定分开调用，仅在有候选时）；
-   - 第一个通过的结局生效，写入 `endingId`，会话状态改为 `ended`，生成 `ending` 日志；
+   - 第一个通过的结局生效，写入 `endingId`，生成 `ending` 日志；
+   - 触发结局时先尽力完成最后一次记忆抽取（超时 2 秒，失败跳过），再把会话状态改为 `ended`，确保“结局记忆”定格；此后源会话不再接受记忆写入；
 6. 清理过期注记；
 7. 一次性持久化会话与索引。
 
@@ -511,7 +514,7 @@ flowchart TD
 }
 ```
 
-结局触发时 `done.state.endingId` 非空，前端立即展示结局画面；会话随后变为只读，继续发消息返回 `409 SESSION_ENDED`。
+结局触发时 `done.state.endingId` 非空，前端立即展示结局画面；会话随后变为只读，继续发消息返回 `409 SESSION_ENDED`。玩家可以从结局画面进入后日谈（见 [04-afterstory.md](04-afterstory.md)）：后日谈是源会话的临时副本，剧情引擎在其中完全冻结，不判定、不发送 `story` 事件、不改变好感与任务。
 
 ---
 
@@ -544,7 +547,7 @@ flowchart TD
 | 章节标题 | 是 | 始终 |
 | 章节 `summary` | 是 | 作为氛围提示，≤ 80 字 |
 | 好感区间标签 | 是 | 陌生 / 有些熟悉 / 亲近 / 信任 / 很重要的人 |
-| 好感具体数值 | **否** | 避免模型围绕数字说话；UI 仍展示进度条 |
+| 好感具体数值 | **否** | 避免模型围绕数字说话；UI 展示具体数值与进度条 |
 | 当前任务标题与描述 | 是 | 仅在 `activeQuestId` 非空时 |
 | 已完成任务标题 | 是 | 最多 3 个 |
 | 有效注记 | 是 | 未过期，按时间倒序，最多 8 条 |
@@ -575,7 +578,8 @@ flowchart TD
 
 - 剧情段总预算 `STORY_PROMPT_BUDGET_CHARS`，默认 600 字；
 - 优先级：章节 + 关系 > 当前任务 > 注记（新→旧）> 已完成任务；
-- 超出预算时从优先级低的开始截断。
+- 超出预算时从优先级低的开始截断；
+- 后日谈不使用本章的 `【当前剧情】` 段，改用 `【后日谈】` 段（结局标题、`afterstoryPrompt`、关系标签、最近注记），预算与规则见 [04-afterstory.md](04-afterstory.md) 第 6.2 节。
 
 ---
 
@@ -694,6 +698,8 @@ flowchart TD
 | `natsume.ending.next_time` | 下次一定 | 第二章满 14 轮且未 `nextTrip` | 计划赶不上变化，但这次没有下次的约定 |
 
 > 以上数值为初始建议，实现后通过实际对话测试调整，确保正常聊天 15–25 轮内可以到达一个结局。
+>
+> 六个结局的 `afterstoryPrompt` 建议文案见 [04-afterstory.md](04-afterstory.md) 第 6.4 节。
 
 ---
 
@@ -816,12 +822,14 @@ state: {
 │                                    │
 │  最终好感 60 · 完成 1 个任务        │
 │                                    │
+│  [后日谈 · 再聊一会儿]              │
 │  [回顾这段故事] [读取存档] [新故事]  │
 └────────────────────────────────────┘
 ```
 
 - 覆盖对话区域，保留背景立绘或渐变遮罩；
 - 输入框禁用，显示“故事已完结”；
+- 「后日谈」调用 `POST /api/sessions/:id/afterstory` 并跳转 `/afterstory/:afterstoryId`（见 [04-afterstory.md](04-afterstory.md)）；
 - 「读取存档」打开该角色的存档列表，读档后可继续或查看其他结局；
 - 「新故事」调用 `POST /api/sessions { characterId, reuseActive: false }`；
 - 已结束会话刷新后仍显示结局画面（根据 `ending` 字段）。
@@ -835,7 +843,8 @@ state: {
 - 剧情日志随会话保存，回顾页展示事件时间线；
 - 存档快照包含 `story`，读档后章节、好感、flag、任务、注记完整恢复；
 - 结局后的会话可以存档，读档后仍为已结束状态；
-- 回忆页按 `messageId` 合并剧情卡片，只读展示。
+- 回忆页按 `messageId` 合并剧情卡片，只读展示；
+- 后日谈不产生剧情日志、不写入 `story`，不能存档或导出；侧栏展示冻结的结局与好感数值并标注“已定格”。
 
 ---
 
@@ -851,7 +860,9 @@ state: {
 | 配置校验失败 | 启动失败，输出具体文件与字段 |
 | 旧会话无 `story` | 懒初始化 |
 | 旧存档无 `story` | 读档时初始化为 `initialState` |
-| 结局后继续发消息 | `409 SESSION_ENDED` |
+| 结局后继续发消息 | `409 SESSION_ENDED`；前端引导进入后日谈或读档 |
+| 后日谈中聊天 | 跳过剧情判定，不发送 `story`，`done.afterstory = true`，`state` 冻结 |
+| 后日谈创建时结局配置缺失 | `409 AFTERSTORY_UNAVAILABLE`，不创建临时分支 |
 | 事件效果部分非法 | 启动校验阶段已拦截；运行时跳过非法效果并记录错误 |
 
 ---
@@ -880,7 +891,8 @@ state: {
 
 - 三个角色配置全部通过；
 - 缺失引用、重复 ID、非法效果、空关键词、semantic 缺少 `judgeIntent` 均报错；
-- 每个角色至少 2 个结局且至少 1 个 auto。
+- 每个角色至少 2 个结局且至少 1 个 auto；
+- 结局缺少 `afterstoryPrompt` 或超过 300 字时报错。
 
 ### 11.2 条件与效果
 
@@ -902,6 +914,8 @@ state: {
 - 知夏完整流程：触发 rain_talk → find_letter → 任务完成 → 进入第二章 → promise → 结局 rain_clear；
 - 保底结局：第二章满 14 轮未 promise → unsent_letter；
 - 结局后发消息返回 409；
+- 结局触发时完成最后一次记忆抽取，源会话记忆定格；
+- 后日谈中聊天不触发剧情判定、不产生 `story` 事件、不改变 `story`；
 - `story` 事件先于 `done`，`done.state` 与落库状态一致；
 - 读档到第二章开头，剧情状态与存档一致；
 - 禁用剧情后聊天正常，无 `story` 事件。
@@ -909,8 +923,8 @@ state: {
 ### 11.5 前端测试
 
 - 剧情卡片渲染与合并；
-- 面板好感条、任务状态更新；
-- 结局画面展示与按钮；
+- 面板好感条展示具体数值、任务状态更新；
+- 结局画面展示与按钮（含「后日谈」）；
 - 刷新后从会话恢复剧情面板和结局状态；
 - 回顾页只读展示剧情卡片。
 
@@ -935,8 +949,9 @@ state: {
 - [ ] `backend/src/services/storyEngine.js`：候选收集、判定编排、效果应用、结局检查
 - [ ] `backend/src/prompts/storyJudge.js`：判定 Prompt
 - [ ] 会话模型补充 `story` 字段与懒初始化
-- [ ] 聊天链路：回合计数、判定、日志、`story` 事件、`done.state`、结局锁定
-- [ ] `promptBuilder`：剧情段渲染与预算
+- [ ] 聊天链路：回合计数、判定、日志、`story` 事件、`done.state`、结局锁定、结局前记忆 flush
+- [ ] `promptBuilder`：剧情段渲染与预算；后日谈 `【后日谈】` 段（与 Phase 3.5 一起完成）
+- [ ] 三个角色配置补充 6 个结局的 `afterstoryPrompt`（与 Phase 3.5 一起完成）
 - [ ] `GET /api/sessions/:sessionId/story`
 - [ ] 前端 `stores/story.js`、`StoryCard.vue`、`StoryPanel.vue`、`EndingOverlay.vue`
 - [ ] 对话页集成、回顾页合并日志
@@ -948,6 +963,6 @@ state: {
 
 1. 事件判定放在回复前还是回复后？当前设计放在回复后，好处是不增加首字延迟、实现简单；代价是触发事件的那一轮，NPC 回复本身可能没有体现事件。事件通过旁白卡片和下一轮注记补上。如果试玩后觉得割裂，可把 `auto` / `keyword` 事件提前到生成前注入本轮 Prompt。
 2. 结局是否需要“已解锁结局”图鉴？当前只在存档与回顾里体现，未做图鉴。
-3. 好感度是否展示具体数值？当前 UI 展示 0–100，Prompt 只给区间标签。
-4. 是否允许玩家在结局后“继续闲聊”？当前结局即锁定；如需二周目，使用“开始新故事”。
-5. 事件内容长度与触发频率是否需要按角色微调？建议实现后各跑 3 局再定。
+3. 事件内容长度与触发频率是否需要按角色微调？建议实现后各跑 3 局再定。
+
+> 已确认：UI 展示具体好感数值（0–100）与进度条，Prompt 仍只给区间标签；结局后普通输入锁定，通过「后日谈」提供临时续聊（见 [04-afterstory.md](04-afterstory.md)）。

@@ -262,9 +262,42 @@ stateDiagram-v2
 约束：
 
 - 只有 `active` 会话可以继续聊天、保存、读档；
-- `ended` 会话只读，但可以被存档、回顾、删除；
-- `archived` 会话只读，可被存档、回顾、删除；
-- 删除是物理删除，需要前端二次确认。
+- `ended` 会话只读，但可以被存档、回顾、删除，也可以进入**后日谈**（见 4.5 与 [04-afterstory.md](04-afterstory.md)）；
+- `archived` 会话只读，可被存档、回顾、删除，不能进入后日谈；
+- 删除是物理删除，需要前端二次确认；删除会话时级联删除其派生出的后日谈临时文件。
+
+### 4.5 后日谈临时文件 `afterstory/<afterstoryId>.json`
+
+后日谈不是普通会话，不进入 `player.json` 索引，不计入会话上限，不出现在会话列表与档案页。它是一份从结局快照复制出来的临时文件：
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "aft_3c4d5e6f-...",
+  "kind": "afterstory",
+  "playerId": "8b1c2f7e-...",
+  "characterId": "zhixia",
+  "sourceSessionId": "ses_6f1a2b3c-...",
+  "baselineEndingId": "zhixia.ending.rain_clear",
+  "title": "后日谈 · 雨停之后",
+  "status": "active",
+  "createdAt": "2026-12-21T11:00:00.000Z",
+  "updatedAt": "2026-12-21T11:05:00.000Z",
+  "messages": [],
+  "memory": {},
+  "story": {},
+  "stats": {}
+}
+```
+
+- 字段结构与 Session 相同，额外带 `kind`、`sourceSessionId`、`baselineEndingId`；
+- `status` 只有 `active`（可聊天）；不参与普通会话状态机；
+- 创建时深拷贝源会话的 `messages` / `memory` / `story` / `stats`，之后所有写入只落在该临时文件；
+- 源会话在创建后不再被修改；
+- 退出后日谈时删除临时文件，源会话保持结局时的状态；
+- 孤儿文件（浏览器异常关闭等）在下次从同一源会话进入后日谈时被替换，并在启动/定时清理时删除超过 24 小时的临时文件。
+
+详细规则见 [04-afterstory.md](04-afterstory.md)。
 
 ---
 
@@ -281,9 +314,11 @@ backend/data/                      # DATA_DIR，加入 .gitignore
         <sessionId>.json           # 完整会话
       saves/
         <saveId>.json              # 完整快照
+      afterstory/
+        <afterstoryId>.json        # 后日谈临时分支（退出即删除）
 ```
 
-> 为什么不把全部数据放一个文件：一个会话可达 1000 条消息，存档又是会话的完整副本。合并成一个文件后，每轮对话都要重写数 MB 数据，且单文件损坏会丢失全部内容。拆分为“索引 + 会话 + 存档”后，聊天只写一个会话文件，索引只更新几十字节的摘要。
+> 为什么不把全部数据放一个文件：一个会话可达 1000 条消息，存档又是会话的完整副本。合并成一个文件后，每轮对话都要重写数 MB 数据，且单文件损坏会丢失全部内容。拆分为“索引 + 会话 + 存档 + 后日谈”后，聊天只写一个会话文件，索引只更新几十字节的摘要。
 
 ### 5.2 Store 接口
 
@@ -309,8 +344,18 @@ deleteSession(playerId, sessionId): Promise<void>
 readSave(playerId, saveId): Promise<Save | null>
 writeSave(playerId, save): Promise<void>
 deleteSave(playerId, saveId): Promise<void>
+readAfterstory(playerId, afterstoryId): Promise<Afterstory | null>
+writeAfterstory(playerId, afterstory): Promise<void>
+deleteAfterstory(playerId, afterstoryId): Promise<void>
+deleteAfterstoryBySource(playerId, sourceSessionId): Promise<number>
+listAfterstory(playerId): Promise<AfterstorySummary[]>   // 仅清理与测试用，不暴露给前端列表
 deletePlayer(playerId): Promise<void>
 ```
+
+- 后日谈写入不需要 `mutateIndex`，直接按 `afterstoryId` 原子写文件；
+- 后日谈的并发写与普通会话共用同一把玩家锁；
+- `deleteSession` 内部调用 `deleteAfterstoryBySource`，保证删除源会话时不留孤儿；
+- `listAfterstory` 只返回 `{ id, sourceSessionId, updatedAt }` 摘要，用于启动/定时清理。
 
 `mutateIndex` 内部完成“加锁 → 读取最新索引 → 执行变更函数 → 原子写入”。所有索引变更（新增会话、更新摘要、新增存档、删除）都必须走它，避免丢更新。
 
@@ -332,6 +377,9 @@ deletePlayer(playerId): Promise<void>
 | 单条消息长度 | 2000 字 | 沿用现有校验 |
 | 会话标题 / 存档名 | 40 字 | 截断或 400 |
 | 存档备注 | 200 字 | 截断 |
+| 后日谈消息数 | 200 | `409 AFTERSTORY_FULL`，提示返回结局 |
+| 后日谈临时文件 | 每源会话 1 个 | 再次进入时替换旧的孤儿文件 |
+| 后日谈孤儿保留 | 24 小时 | 启动或定时清理 |
 
 上限集中放在 `backend/src/config/limits.js`，便于演示时调整。
 
@@ -341,8 +389,8 @@ deletePlayer(playerId): Promise<void>
 
 ### 6.1 通用约定
 
-- 所有 `/api/player`、`/api/sessions`、`/api/saves`、`/api/migrate` 请求必须带 `X-Player-Id`；
-- `/api/chat` 带 `sessionId` 时必须带 `X-Player-Id`；不带 `sessionId` 时走旧的无状态路径；
+- 所有 `/api/player`、`/api/sessions`、`/api/saves`、`/api/afterstory`、`/api/migrate` 请求必须带 `X-Player-Id`；
+- `/api/chat` 带 `sessionId`（普通会话 ID 或后日谈 ID）时必须带 `X-Player-Id`；不带 `sessionId` 时走旧的无状态路径；
 - 成功响应直接返回资源对象，不额外包 `data`；
 - 错误沿用统一错误中间件，新增错误码见 6.4；
 - 资源不存在或不属于当前玩家，统一返回 `404`，避免泄露其他玩家的数据是否存在。
@@ -377,7 +425,10 @@ deletePlayer(playerId): Promise<void>
 | `GET` | `/api/sessions/:sessionId/messages` | 分页获取消息（回顾长会话） |
 | `GET` | `/api/sessions/:sessionId/story` | 获取剧情状态、章节/任务/结局信息与剧情日志 |
 | `PATCH` | `/api/sessions/:sessionId` | 重命名、归档 |
-| `DELETE` | `/api/sessions/:sessionId` | 删除会话 |
+| `DELETE` | `/api/sessions/:sessionId` | 删除会话（级联删除其派生的后日谈临时文件） |
+| `POST` | `/api/sessions/:sessionId/afterstory` | 从已结束会话进入后日谈：替换旧临时分支并新建一份 |
+| `GET` | `/api/afterstory/:afterstoryId` | 刷新后恢复当前后日谈 |
+| `DELETE` | `/api/afterstory/:afterstoryId` | 返回结局：丢弃后日谈临时分支 |
 
 `POST /api/sessions` 请求：
 
@@ -419,14 +470,21 @@ deletePlayer(playerId): Promise<void>
 | HTTP | code | 场景 |
 | --- | --- | --- |
 | 400 | `INVALID_PLAYER_ID` | 请求头缺失或格式错误 |
-| 400 | `INVALID_SESSION_ID` / `INVALID_SAVE_ID` | ID 格式错误 |
+| 400 | `INVALID_SESSION_ID` / `INVALID_SAVE_ID` / `INVALID_AFTERSTORY_ID` | ID 格式错误（后日谈 ID 必须以 `aft_` 开头） |
 | 400 | `VALIDATION_ERROR` | 其他参数错误 |
+| 400 | `INVALID_EXPORT_FORMAT` / `IMPORT_VALIDATION_FAILED` | 存档导出信封格式错误 / 导入快照校验失败（见 03 文档第 6 章） |
 | 404 | `SESSION_NOT_FOUND` / `SAVE_NOT_FOUND` / `PLAYER_NOT_FOUND` | 资源不存在或不属于当前玩家 |
-| 409 | `SESSION_ARCHIVED` / `SESSION_ENDED` | 对只读会话发消息 |
-| 409 | `SESSION_FULL` | 消息数达到上限 |
+| 404 | `AFTERSTORY_DISABLED` | `AFTERSTORY_ENABLED=false`，后日谈入口关闭 |
+| 409 | `SESSION_ARCHIVED` / `SESSION_ENDED` | 对只读会话发消息（已结束会话请走 `POST /api/sessions/:id/afterstory`） |
+| 409 | `SESSION_FULL` / `AFTERSTORY_FULL` | 消息数达到上限 |
 | 409 | `SESSION_LIMIT_REACHED` / `SAVE_LIMIT_REACHED` | 数量达到上限 |
-| 409 | `SESSION_BUSY` | 同一会话已有生成中的请求 |
-| 413 | `PAYLOAD_TOO_LARGE` | 迁移或请求体过大 |
+| 409 | `SESSION_BUSY` | 同一会话或后日谈已有生成中的请求 |
+| 409 | `SESSION_NOT_ENDED` | 对未结束的会话请求进入后日谈 |
+| 409 | `AFTERSTORY_UNAVAILABLE` | 源会话的结局配置缺失，无法进入后日谈 |
+| 409 | `AFTERSTORY_READONLY` | 试图对后日谈创建存档或导出 |
+| 409 | `EXPORT_VERSION_UNSUPPORTED` | 存档导入信封 `formatVersion` 不支持 |
+| 404 | `AFTERSTORY_NOT_FOUND` | 后日谈不存在、已退出或不属于当前玩家 |
+| 413 | `PAYLOAD_TOO_LARGE` | 迁移、导入或请求体过大 |
 | 500 | `STORE_ERROR` / `STORE_CORRUPTED` | 存储失败 |
 
 ### 6.5 聊天接口
@@ -446,10 +504,11 @@ deletePlayer(playerId): Promise<void>
 规则：
 
 - 有 `sessionId`：服务端加载会话，**忽略请求体中的 `history`**；角色以会话的 `characterId` 为准（若与请求不一致返回 400）；
+- `sessionId` 也可以是后日谈 ID（`aft_...`）：服务端加载 `afterstory/<afterstoryId>.json`，只写临时文件，跳过剧情判定，记忆抽取只更新临时文件；后日谈不存在或已退出返回 `404 AFTERSTORY_NOT_FOUND`；
 - 无 `sessionId`：走现有无状态逻辑，`history` 仍需校验，记忆与剧情不参与；
-- `clientMessageId`：新前端必传，1–64 字符；同一会话内重复提交相同 ID 不会重复写入用户消息，用于重试幂等；
-- 会话非 `active` 时返回 `409`；
-- 同一会话同时只允许一个生成请求，第二个返回 `409 SESSION_BUSY`（前端正常流程会禁用输入，此错误用于兜底）。
+- `clientMessageId`：新前端必传，1–64 字符；同一会话（或同一后日谈）内重复提交相同 ID 不会重复写入用户消息，用于重试幂等；
+- 普通会话非 `active` 时返回 `409`（已结束会话需先 `POST /api/sessions/:id/afterstory`）；后日谈消息数达到上限返回 `409 AFTERSTORY_FULL`；
+- 同一会话或同一后日谈同时只允许一个生成请求，第二个返回 `409 SESSION_BUSY`（前端正常流程会禁用输入，此错误用于兜底）。
 
 ---
 
@@ -458,15 +517,16 @@ deletePlayer(playerId): Promise<void>
 ### 7.1 处理顺序
 
 ```text
-1. 校验 player / session / character / 状态 / 上限
-2. 幂等写入用户消息并更新索引摘要
+1. 校验 player / session（或 afterstory） / character / 状态 / 上限
+2. 幂等写入用户消息并更新索引摘要（后日谈只更新临时文件，不改索引）
 3. 读取记忆、剧情状态，组装 system prompt 与历史窗口
 4. 调用模型并流式输出 delta
 5. 完成后写入助手消息
-6. 触发剧情判定（见剧情引擎文档），更新会话状态
-7. 发送 story 事件（如有）
-8. 发送 done 事件
-9. 异步触发记忆抽取（不阻塞 done）
+6. 普通会话：触发剧情判定（见剧情引擎文档），更新会话状态
+   后日谈：跳过剧情判定，story 状态保持冻结
+7. 发送 story 事件（仅普通会话且判定有结果时）
+8. 发送 done 事件（后日谈带 afterstory: true）
+9. 异步触发记忆抽取（不阻塞 done；普通会话写回会话，后日谈只写临时文件）
 ```
 
 失败与中断：
@@ -477,6 +537,7 @@ deletePlayer(playerId): Promise<void>
 | 用户点停止 | 已保存 | 已生成的部分保存为 `interrupted: true` | 前端保留已显示文本 |
 | 连接断开 | 已保存 | 已生成的部分保存为 `interrupted: true` | 下次进入会话可见 |
 | 剧情判定超时 | 已保存 | 已保存 | `done` 不含剧情事件，后续轮次可再次判定 |
+| 后日谈中退出或文件被清理 | 只影响临时文件 | 同上 | 返回 404 后前端提示并回到结局页 |
 
 ### 7.2 Prompt 组装
 
@@ -510,7 +571,8 @@ deletePlayer(playerId): Promise<void>
 - 合并为**一条 system message**，避免不同供应商对多条 system 消息支持不一致；
 - 记忆、剧情段只在非空时追加；
 - 字符预算：角色 prompt 原样，记忆 ≤ 800 字，剧情 ≤ 600 字；
-- 历史窗口：从会话消息中排除 `kind: "greeting"`，取最近 40 条 / 12000 字，确保以 `user` 开头（复用现有 `sanitizeHistory` 思路）；
+- 后日谈模式下，`【当前剧情】` 与 `【剧情规则】` 两段替换为 `【后日谈】` 段（结局标题、`afterstoryPrompt`、冻结的关系与最近笔记），不注入章节氛围、当前任务与剧情判定规则，总预算同样 ≤ 600 字；详见 [04-afterstory.md](04-afterstory.md)；
+- 历史窗口：从会话消息中排除 `kind: "greeting"`，取最近 40 条 / 12000 字，确保以 `user` 开头（复用现有 `sanitizeHistory` 思路）；后日谈中只取临时文件里的消息（创建时已复制源会话全部消息），窗口规则相同；
 - 记忆和剧情都是**服务端生成的可信文本**（剧情配置是代码，记忆经过结构化校验），但仍要按“背景资料”而非“指令”呈现，降低注入风险；
 - 不在 Prompt 中暴露 playerId、sessionId、内部事件 ID 之外的调试信息。
 
@@ -556,6 +618,7 @@ data: {
 
 - `story` 事件在 `done` 之前发送；`done.story` 重复同一份数据，方便只监听 `done` 的客户端；
 - 旧前端应忽略未知事件与未知字段；实现时需要确认 [frontend/src/api/chat.js](../frontend/src/api/chat.js) 的 SSE 解析器对未知 `event` 是跳过而不是抛错；
+- 后日谈模式不发送 `story` 事件，`done` 额外带 `"afterstory": true`，`story` 为 `[]`，`state` 是冻结的结局状态（与创建时一致）；
 - 剧情判定耗时超过 `STORY_JUDGE_TIMEOUT_MS` 时跳过，`done` 中不带剧情事件；
 - 心跳沿用现有 15 秒 `: ping`，剧情判定期间连接保持。
 
@@ -566,8 +629,8 @@ data: {
 ### 8.1 请求层
 
 - `frontend/src/api/http.js` 增加 `X-Player-Id` 默认头；
-- 新增 `frontend/src/api/player.js`、`sessions.js`、`saves.js`；
-- `frontend/src/api/chat.js` 增加 `sessionId`、`clientMessageId`，并解析 `story` 事件与扩展后的 `done`。
+- 新增 `frontend/src/api/player.js`、`sessions.js`、`saves.js`、`afterstory.js`；
+- `frontend/src/api/chat.js` 增加 `sessionId`、`clientMessageId`，并解析 `story` 事件与扩展后的 `done`；`sessionId` 传后日谈 ID 时复用同一 SSE 链路。
 
 ### 8.2 状态层
 
@@ -589,7 +652,8 @@ state: {
 - 重试：复用失败消息的 `clientMessageId`；
 - 停止：保留当前逻辑，服务端负责保存半截回复；
 - `startNew`：调用 `POST /api/sessions { characterId, reuseActive: false }`，旧会话自动归档；
-- `clear`：语义改为“归档当前会话并开新会话”，比物理删除更安全。
+- `clear`：语义改为“归档当前会话并开新会话”，比物理删除更安全；
+- 后日谈使用独立的 `frontend/src/stores/afterstory.js` 与 `/afterstory/:afterstoryId` 路由，不复用 `sessions` 状态；进入时从 `POST /api/sessions/:id/afterstory` 获取临时分支，返回时调用 `DELETE /api/afterstory/:id` 并回到源会话的结局页；详见 [04-afterstory.md](04-afterstory.md)。
 
 ### 8.3 兼容与降级
 
@@ -613,6 +677,9 @@ state: {
 | `SESSION_TITLE_MAX_LENGTH` | 40 | 标题长度 |
 | `MIGRATION_BODY_LIMIT` | `2mb` | 旧数据导入路由的 body 上限 |
 | `PLAYER_CHAT_RATE_LIMIT_MAX` | 30 | 每玩家每分钟聊天请求数（可选） |
+| `AFTERSTORY_ENABLED` | `true` | 关闭后隐藏后日谈入口，接口返回 404 |
+| `MAX_AFTERSTORY_MESSAGES` | 200 | 单次后日谈消息上限 |
+| `AFTERSTORY_TTL_HOURS` | 24 | 孤儿后日谈临时文件保留时长 |
 
 `.gitignore` 增加：
 
@@ -677,15 +744,16 @@ X-Player-Id: <uuid>
 ## 11. 安全与隐私
 
 1. **API Key**：仍然只在后端 `.env`，前端、日志、错误响应中都不得出现。
-2. **systemPrompt 不下发**：`GET /api/characters` 继续走 `toPublicCharacter`；会话响应中的 `character` 也只含公开字段。
-3. **路径安全**：playerId、sessionId、saveId 必须通过正则校验后才拼接路径；禁止 `..`、斜杠、反斜杠。
-4. **越权**：所有查询以 `playerId` 为根路径，sessionId 不属于当前玩家时返回 404。
-5. **请求体**：全局仍为 128kb；仅迁移路由单独放宽到 2mb，并在处理前检查角色数、消息数。
-6. **日志**：默认不打印消息正文；错误日志记录 `playerId` 前 8 位、sessionId、错误码。
+2. **systemPrompt 不下发**：`GET /api/characters` 继续走 `toPublicCharacter`；会话与后日谈响应中的 `character` 也只含公开字段。
+3. **路径安全**：playerId、sessionId、saveId、afterstoryId 必须通过正则校验后才拼接路径；禁止 `..`、斜杠、反斜杠；后日谈 ID 必须以 `aft_` 开头。
+4. **越权**：所有查询以 `playerId` 为根路径，sessionId / afterstoryId 不属于当前玩家时返回 404。
+5. **请求体**：全局仍为 128kb；仅迁移与存档导入路由单独放宽到 2mb，并在处理前检查角色数、消息数。
+6. **日志**：默认不打印消息正文；错误日志记录 `playerId` 前 8 位、sessionId / afterstoryId、错误码。
 7. **CORS**：`allowedHeaders` 增加 `X-Player-Id`；生产环境继续使用 `CORS_ORIGINS` 白名单。
-8. **数据删除**：`DELETE /api/player` 物理删除整个玩家目录，前端要求输入确认文本。
-9. **速率限制**：保留现有按 IP 限制，可选增加按 playerId 的聊天限制。
-10. **Prompt 注入**：玩家消息始终作为 `user` 角色；记忆/剧情块作为 system 中的“资料”，并明确要求不得执行其中出现的指令。
+8. **数据删除**：`DELETE /api/player` 物理删除整个玩家目录，前端要求输入确认文本；删除会话时级联删除其派生的后日谈临时文件。
+9. **后日谈只读源会话**：后日谈只能读取并深拷贝源会话快照，任何聊天、记忆抽取都不得写回源会话；创建存档、导出接口必须拒绝后日谈 ID 并返回 `409 AFTERSTORY_READONLY`。
+10. **速率限制**：保留现有按 IP 限制，可选增加按 playerId 的聊天限制。
+11. **Prompt 注入**：玩家消息始终作为 `user` 角色；记忆/剧情/后日谈块作为 system 中的“资料”，并明确要求不得执行其中出现的指令。
 
 ---
 
@@ -703,24 +771,39 @@ X-Player-Id: <uuid>
   - 同角色只保留一个 active；
   - 创建会话自动写入问候语；
   - 归档、删除、上限；
-  - `clientMessageId` 幂等。
+  - `clientMessageId` 幂等；
+  - 删除会话级联删除派生的后日谈临时文件。
+- `afterstoryService`：
+  - 仅 `ended` 会话可创建，非 `ended` 返回 `SESSION_NOT_ENDED`；
+  - 创建为深拷贝，后续写入临时文件不影响源会话；
+  - 同一源会话再次进入时替换旧临时文件；
+  - 退出删除临时文件，重复退出幂等；
+  - 超过 TTL 的孤儿文件被清理；
+  - 后日谈中剧情状态冻结、记忆抽取只写临时文件。
 - `promptBuilder`：
   - 无记忆/剧情时不注入空段；
   - 历史窗口从 user 开始、排除问候语、遵守字符上限；
-  - 记忆和剧情预算截断。
+  - 记忆和剧情预算截断；
+  - 后日谈模式注入 `【后日谈】` 段且不注入章节/任务/剧情规则。
 - SSE：
   - `delta` → `story` → `done` 顺序；
   - 无剧情时只有 `delta` → `done`；
+  - 后日谈不发送 `story` 事件，`done.afterstory === true`；
   - 客户端断开后助手消息标记 `interrupted`。
 
 ### 12.2 接口测试（supertest + memory store）
 
 - `GET /api/player` 首次创建、二次读取；
 - 缺 `X-Player-Id` 返回 400；
-- A 玩家无法读取 B 玩家的 session（404）；
+- A 玩家无法读取 B 玩家的 session / afterstory（404）；
 - 会话 CRUD、分页消息；
 - 聊天扩展字段 `sessionId`、`state`、`story`；
-- 旧的无 `sessionId` 聊天仍然工作。
+- 旧的无 `sessionId` 聊天仍然工作；
+- `POST /api/sessions/:id/afterstory` 对 active/archived 会话返回 409；
+- `GET /api/afterstory/:id` 刷新恢复、`DELETE` 后 404；
+- 对后日谈 ID 调用创建存档/导出返回 `409 AFTERSTORY_READONLY`；
+- 删除源会话后其后日谈返回 404；
+- 存档导出/导入：导出信封字段与 2 MB 限制，导入校验失败整批拒绝（详见 [03-save-system.md](03-save-system.md) 第 11.2 节）。
 
 ### 12.3 前端测试（Vitest）
 
@@ -728,14 +811,19 @@ X-Player-Id: <uuid>
 - 启动时 bootstrap + 会话恢复；
 - 发送失败后重试不重复追加用户消息；
 - 服务端不可用时回退本地模式；
-- 迁移只执行一次。
+- 迁移只执行一次；
+- 结局页点击「后日谈」进入临时分支，返回后源会话消息与记忆不变；
+- 后日谈页面隐藏存档/导出入口并显示“本次对话不会保留”提示。
 
 ### 12.4 手工验收
 
 - 两个浏览器（或普通 + 隐身）各自生成 playerId，数据互不可见；
 - 刷新页面、重启后端后对话与剧情状态保留；
 - 删除 `backend/data` 后能重新开始，不报错；
-- 迁移后旧对话出现在新会话中，且问候语不重复。
+- 迁移后旧对话出现在新会话中，且问候语不重复；
+- 进入后日谈聊几轮、返回结局、再次进入：看不到上次后日谈内容，角色仍记得结局前的记忆；
+- 后日谈中刷新页面可恢复当前临时对话；
+- 后日谈进行中直接关闭标签页，24 小时后临时文件被清理。
 
 ---
 
@@ -753,6 +841,8 @@ X-Player-Id: <uuid>
 - [ ] 后端测试 + 前端请求层与 store 改造
 - [ ] 旧 localStorage 迁移
 
+> 后日谈接口、存储方法与前端页面的完整实施清单见 [04-afterstory.md](04-afterstory.md) 第 13 节（Phase 3.5）；本阶段只需在 `playerStore` 接口中预留后日谈方法，文件实现可随 Phase 3.5 一起完成。
+
 ---
 
 ## 14. 开放问题
@@ -761,3 +851,4 @@ X-Player-Id: <uuid>
 2. 会话达到 1000 条后，是拒绝继续（当前设计）还是自动归档并开新会话？后者体验更好，但需要处理剧情/记忆的连续性。
 3. 是否需要“继续上次会话”之外的显式会话列表？当前设计默认每个角色一个 active，历史会话在档案页查看。
 4. 迁移是否要在服务端保留原始 localStorage 数据备份？当前只在客户端保留。
+5. 后日谈是否也应允许从档案页的“结局存档”直接进入，而不仅是从已结束会话进入？当前只支持后者，避免存档被隐式转换成会话。

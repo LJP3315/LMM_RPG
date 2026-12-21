@@ -156,11 +156,13 @@ flowchart TD
 - 每完成 **4 个用户回合**（`MEMORY_EXTRACT_EVERY_TURNS`）触发一次；
 - 在 `done` 发送后异步执行，不阻塞响应；
 - 同一会话同时只允许一个抽取任务，重复触发直接跳过；
-- 会话到达结局或被归档时，尽力在状态变更前抽取一次（超时 2 秒，失败则跳过）。
+- 会话到达结局或被归档时，尽力在状态变更前抽取一次（超时 2 秒，失败则跳过）；
+- 只对 `active` 会话与后日谈临时分支执行：`ended` 源会话不再抽取，后日谈的抽取只写临时文件（见 [04-afterstory.md](04-afterstory.md) 第 7 节）；
+- 结局触发前的最后一次抽取完成后，源会话的记忆即“定格”，之后每次进入后日谈复制的都是同一份结局记忆。
 
 ### 5.2 抽取窗口
 
-- 从 `lastExtractedMessageId` 之后取消息；
+- 从 `lastExtractedMessageId` 之后取消息（后日谈从临时文件的消息中取，游标随结局记忆一并复制）；
 - 最多 8 条（4 轮问答），超出时只取最近 8 条；
 - 排除问候语；
 - 如果 `lastExtractedMessageId` 不在会话中（例如会话被裁剪，当前不会发生），退化为最近 8 条；
@@ -176,6 +178,9 @@ flowchart TD
 ### 5.4 手动触发
 
 “记忆”面板提供「让 TA 回想一下」按钮，调用 `POST /api/sessions/:id/memory/extract`，同步等待（超时 8 秒）并返回最新记忆，用于演示和补救。该接口有独立限流（每分钟 3 次/会话）。
+
+- 仅 `active` 会话与后日谈可用；`ended` 源会话返回 `409 SESSION_ENDED`；
+- 后日谈调用 `POST /api/afterstory/:afterstoryId/memory/extract`，限流按后日谈 ID 独立计数，结果只写临时文件。
 
 ---
 
@@ -196,6 +201,7 @@ flowchart TD
 6. 如果玩家明确要求忘记某件事，使用 remove，并给出 targetId。
 7. 摘要不超过 500 字，概括较早的经过，不要逐字复述最近对话。
 8. 只输出 JSON，不要 Markdown 代码块，不要解释。
+9. 如果当前是结局之后的闲聊，只记录玩家新透露的个人信息与约定，不要把“故事已结束/已进入后日谈”记录为事实。
 
 输出格式：
 {
@@ -366,7 +372,8 @@ recencyBonus: 7 天内 +3，30 天内 +1，更早 0
 - 来源消息 ID、confidence、内部 ID；
 - 抽取失败记录；
 - 敏感信息；
-- 剧情状态（由剧情引擎单独注入，避免重复和冲突）。
+- 剧情状态（由剧情引擎单独注入，避免重复和冲突）；
+- 后日谈之外的其他分支记忆（后日谈只注入临时文件的 `memory`，源会话只注入自己的 `memory`）。
 
 ### 8.4 反注入
 
@@ -390,6 +397,8 @@ recencyBonus: 7 天内 +3，30 天内 +1，更早 0
 | “玩家答应帮知夏找信” | 剧情任务 + 记忆（约定） | 剧情负责判定，记忆负责语气；两边都可存在，但剧情优先 |
 
 抽取 Prompt 明确要求不要记录任务/章节/好感度；剧情引擎的效果也不写入 `memory.facts`。
+
+后日谈中剧情引擎被冻结（见 [04-afterstory.md](04-afterstory.md) 第 8 节），但记忆仍然工作：角色能记住后日谈内新聊到的内容，只是这些记忆只写临时文件，返回结局后随临时文件一起丢弃。
 
 ---
 
@@ -429,6 +438,17 @@ X-Player-Id: <uuid>
 ```
 
 只返回 `active` 事实；按分类和优先级排序。`summary` 可为空。
+
+后日谈使用同一套接口语义，路径前缀改为 `/api/afterstory/:afterstoryId`：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/afterstory/:afterstoryId/memory` | 读取临时记忆 |
+| `DELETE` | `/api/afterstory/:afterstoryId/memory/facts/:factId` | 忘记单条（仅临时） |
+| `DELETE` | `/api/afterstory/:afterstoryId/memory` | 清空临时记忆 |
+| `POST` | `/api/afterstory/:afterstoryId/memory/extract` | 手动抽取（仅临时） |
+
+这些接口只读写 `afterstory/<afterstoryId>.json` 的 `memory`，不会修改源会话。
 
 ### 10.2 删除单条
 
@@ -492,6 +512,7 @@ POST /api/sessions/:sessionId/memory/extract
 - 删除后局部移除，不整页刷新；
 - 清空与删除都需要确认；
 - 提示：“记忆只影响角色回复，不影响对话记录和剧情进度。”
+- 后日谈模式下（`mode="afterstory"`）：标题为「TA 记得的你 · 仅本次后日谈有效」，顶部提示“返回结局后，这里的记忆会回到结局时的状态。”；操作调用 `/api/afterstory/:afterstoryId/memory*`，只影响临时文件。
 
 ---
 
@@ -501,6 +522,7 @@ POST /api/sessions/:sessionId/memory/extract
 - 默认不写日志，不把记忆内容输出到错误响应；
 - `DELETE /api/player` 一并删除；
 - 读档会把记忆恢复到存档时刻，之后新增的记忆不会回滚到其他存档；
+- 后日谈的记忆是源会话结局记忆的副本：后日谈内的查看、抽取、删除、清空只作用于临时文件，返回结局后不保留，源会话记忆不变；
 - 不做跨玩家、跨角色的记忆共享；
 - README 增加说明：“本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。”
 
@@ -535,6 +557,8 @@ POST /api/sessions/:sessionId/memory/extract
 | 抽取关闭 | Prompt 中不出现记忆段，只保留 40 条窗口 |
 | 手动抽取超时 | 返回 `504 MEMORY_TIMEOUT`，不影响会话 |
 | 服务重启时抽取中断 | 未落库的变更全部丢失；计数未重置，下轮重试 |
+| 后日谈返回时抽取在途 | 落库前检查临时文件仍存在，已删除则丢弃，不重建文件 |
+| 对已结束源会话请求手动抽取 | `409 SESSION_ENDED`，提示改用后日谈 |
 
 ---
 
@@ -559,7 +583,9 @@ POST /api/sessions/:sessionId/memory/extract
 - 清空后摘要与事实都为空；
 - 跨玩家访问返回 404；
 - 手动抽取限流；
-- 抽取中发起聊天不阻塞（或按设计排队）。
+- 抽取中发起聊天不阻塞（或按设计排队）；
+- 后日谈记忆接口只读写临时文件，源会话记忆不变；
+- 返回后日谈后，在途抽取结果被丢弃，临时文件不被重建。
 
 ### 14.3 集成测试（mock LLM）
 
@@ -591,6 +617,7 @@ POST /api/sessions/:sessionId/memory/extract
 - [ ] 聊天链路：回合计数、异步抽取、结局/归档前 flush
 - [ ] 前端 `api/memory.js`、`MemoryPanel.vue`
 - [ ] 对话页入口与确认弹窗
+- [ ] 后日谈记忆隔离：资源前缀识别、只写临时文件、在途抽取保护（与 Phase 3.5 一起完成）
 - [ ] 测试与 README 更新
 
 ---
