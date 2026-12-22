@@ -943,19 +943,19 @@ state: {
 
 ## 12. 实施清单（Phase 3）
 
-- [ ] `backend/src/story/schema.js`：配置校验、条件求值、效果执行器
-- [ ] `backend/src/story/index.js`：注册表与启动校验
-- [ ] `backend/src/story/zhixia.js`、`baiye.js`、`natsume.js`：剧情配置
-- [ ] `backend/src/services/storyEngine.js`：候选收集、判定编排、效果应用、结局检查
-- [ ] `backend/src/prompts/storyJudge.js`：判定 Prompt
+- [x] `backend/src/story/schema.js`：配置校验、条件求值、效果执行器
+- [x] `backend/src/story/index.js`：注册表与启动校验
+- [x] `backend/src/story/zhixia.js`、`baiye.js`、`natsume.js`：剧情配置
+- [x] `backend/src/services/storyEngine.js`：候选收集、判定编排、效果应用、结局检查
+- [x] `backend/src/prompts/storyJudge.js`：判定 Prompt
 - [x] 会话模型补充 `story` 字段与懒初始化（Phase 0 已完成）
-- [ ] 聊天链路：回合计数、判定、日志、`story` 事件、`done.state`、结局锁定、结局前记忆 flush
-- [x] `promptBuilder`：剧情段渲染与预算；后日谈 `【后日谈】` 段（与 Phase 3.5 一起完成）（Phase 0 已完成渲染与预算；`afterstoryPrompt` 配置待 Phase 3.5 补充）
-- [ ] 三个角色配置补充 6 个结局的 `afterstoryPrompt`（与 Phase 3.5 一起完成）
-- [x] `GET /api/sessions/:sessionId/story`（Phase 0 已提供基础读取接口，事件与日志数据待 Phase 3 产生）
-- [ ] 前端 `stores/story.js`、`StoryCard.vue`、`StoryPanel.vue`、`EndingOverlay.vue`
-- [ ] 对话页集成、回顾页合并日志
-- [ ] 测试与 README 更新
+- [x] 聊天链路：回合计数、判定、日志、`story` 事件、`done.state`、结局锁定、结局前记忆 flush
+- [x] `promptBuilder`：剧情段渲染与预算；后日谈 `【后日谈】` 段（Phase 0 已完成渲染与预算；Phase 3 已补齐 `afterstoryPrompt` 配置）
+- [x] 三个角色配置补充 6 个结局的 `afterstoryPrompt`（已在 Phase 3 完成并纳入 `schema.js` 必填校验；后日谈链路仍待 Phase 3.5）
+- [x] `GET /api/sessions/:sessionId/story`（Phase 0 提供基础读取接口，Phase 3 起返回真实状态与日志）
+- [x] 前端 `stores/story.js`、`StoryCard.vue`、`StoryPanel.vue`、`EndingOverlay.vue`
+- [x] 对话页集成、回顾页合并日志
+- [x] 测试与 README 更新
 
 ---
 
@@ -969,87 +969,106 @@ state: {
 
 ---
 
-## 14. 实现备注（Phase 0 / Phase 1 预置）
+## 14. 实现备注（Phase 3）
 
-> 状态：Phase 0（会话底座）与 Phase 1（存档系统）已完成剧情数据的“静态底座”部分，包括元数据、默认值、Prompt 渲染与基础读取接口；剧情引擎本体（`schema.js`、`storyEngine.js`、`storyJudge.js`、各角色剧情配置、聊天链路判定、前端剧情 UI）留待 Phase 3。以下记录已落地代码的实际行为，便于 Phase 3 在此基础上接入。
+> 状态：Phase 3 剧情引擎已实现并接入聊天链路与前端界面，包括剧情配置与校验（`story/schema.js`、`story/index.js`、`story/{zhixia,baiye,natsume}.js`）、判定 Prompt（`prompts/storyJudge.js`）、判定编排（`services/storyEngine.js`）、聊天链路与 Prompt 注入、读取接口及前端剧情 UI；6 个结局的 `afterstoryPrompt` 已补齐并通过校验。后日谈本体（`aft_` 会话、后日谈服务与页面）仍留待 Phase 3.5。
 
-### 14.1 剧情元数据
+### 14.1 剧情配置、校验与元数据
 
-- `backend/src/story/metadata.js`：
-  - `AFFINITY_BANDS`：`0–19 陌生`、`20–39 有些熟悉`、`40–59 亲近`、`60–79 信任`、`80–100 很重要的人`，与 §6.3 一致。
-  - `STORY_METADATA`：按角色（`zhixia` / `baiye` / `natsume`）存放 `chapters`、`quests`、`endings`，内容取自 §7 的设计文案：
-    - 林知夏：2 个章节；任务 `zhixia.quest.letter`「未寄出的信」；结局 `zhixia.ending.rain_clear`「雨停之后」、`zhixia.ending.unsent_letter`「未寄出的信」。
-    - 白夜：2 个章节；任务 `baiye.quest.bug`「最后一行报错」；结局 `baiye.ending.first_light`「天亮之前」、`baiye.ending.null_pointer`「空指针」。
-    - 夏目：2 个章节；任务 `natsume.quest.weekend`「周末出走计划」；结局 `natsume.ending.after_rain`「雨后的彩虹」、`natsume.ending.next_time`「下次一定」。
-    - 每个章节含 `id`、`title`、`summary`；每个任务含 `id`、`title`、`description`；每个结局含 `id`、`title`、`summary`、`epilogue`（多段）。**当前不含 `afterstoryPrompt`**（见 §15 差异表）。
-  - 辅助函数：`getAffinityBand(affinity)`（越界按 0–100 夹取后取区间）、`getCharacterStory(characterId)`、`getInitialChapter(characterId)`、`getInitialChapterId(characterId)`、`getChapter(characterId, chapterId)`（未知 ID 回退 `{ id, title: chapterId, summary: '' }`）、`getChapterTitle`、`getQuest(characterId, questId)`（未知 ID 回退 `{ id, title: '未知任务' }`）、`getEnding(characterId, endingId)`（未知返回 `null`）、`getEndingTitle`。
-  - 元数据仅为纯数据 + 查询函数，事件、条件、效果等动态配置待 Phase 3 的 `backend/src/story/<characterId>.js` 补充。
-- `frontend/src/config/story.js`（前端镜像，避免把后端模块打进前端包）：
-  - `AFFINITY_BANDS`、`STORY_METADATA`（仅标题级数据）、`SESSION_STATUS_LABELS`（`active` 进行中 / `ended` 已结束 / `archived` 已归档）、`FACT_CATEGORY_LABELS`（`identity` 身份 / `preference` 喜好 / `relationship` 关系 / `goal` 目标 / `event` 经历 / `boundary` 边界）。
-  - 辅助函数：`chapterTitleOf`、`questTitleOf`、`endingTitleOf`、`affinityBandOf`、`sessionStatusLabel`、`factCategoryLabel`。
-  - 目前用于 `ArchiveReviewView.vue` 的剧情面板展示与回忆页标签；`stores/story.js` 与对话页剧情 UI 待 Phase 3。
+- `backend/src/story/metadata.js`（静态展示元数据）：
+  - `AFFINITY_BANDS`：`0–19 陌生`、`20–39 有些熟悉`、`40–59 亲近`、`60–79 信任`、`80–100 很重要的人`。
+  - `STORY_METADATA`：按角色（`zhixia` / `baiye` / `natsume`）存放 `chapters`、`quests`、`endings`，章节 ID 形如 `zhixia-ch1`、`zhixia-ch2`；结局含 `id`、`title`、`summary`、`epilogue`（多段）与 `afterstoryPrompt`（≤ 300 字，后日谈背景提示），全部 6 个结局均已配置。
+  - 辅助函数：`getAffinityBand`、`getCharacterStory`、`getInitialChapter`、`getInitialChapterId`、`getChapter`、`getChapterTitle`、`getQuest`、`getEnding`、`getEndingTitle`。
+- 角色剧情配置 `backend/src/story/{zhixia,baiye,natsume}.js`：每个角色含 `characterId`、`chapters`（含 `order`、`summary`）、`quests`、`events`、`endings`，标题与文案与 `metadata.js` 保持一致。
+  - 知夏：2 章、任务 `zhixia.quest.letter`、5 个事件（`zhixia.ch1.rain_talk`、`zhixia.ch1.find_letter` 为 semantic，`zhixia.ch2.waiting` 为 auto，`zhixia.ch2.bookstore`、`zhixia.ch2.promise` 为 semantic）、2 个 auto 结局（`zhixia.ending.rain_clear` 优先级 100，条件 `{ flags: { promised: true }, minAffinity: 55 }`；`zhixia.ending.unsent_letter` 优先级 10，条件 `{ minUserTurnsInChapter: 14, flags: { promised: false } }`）。
+  - 白夜、夏目结构相同（各 2 章、1 任务、5 事件、2 结局），结局 ID 分别为 `baiye.ending.first_light` / `baiye.ending.null_pointer`、`natsume.ending.after_rain` / `natsume.ending.next_time`。
+- `backend/src/story/schema.js`：
+  - `StoryConfigError`（`code: 'STORY_CONFIG_INVALID'`，`errors` 数组汇总全部问题）。
+  - 校验范围：`EVENT_MODES = ['auto', 'keyword', 'semantic']`、`ENDING_MODES = ['auto', 'semantic']`、`EFFECT_TYPES = ['affinity', 'setFlag', 'unsetFlag', 'startQuest', 'completeQuest', 'advanceChapter', 'ending', 'note']`；条件字段 `minAffinity`、`maxAffinity`、`flags`、`minUserTurns`、`minUserTurnsInChapter`、`activeQuestId`、`completedQuestIds`、`triggeredEventIds`、`notTriggeredEventIds`；结局必须提供非空 `epilogue`（≤ 600 字）与非空 `afterstoryPrompt`（≤ 300 字）；semantic 结局需 `judgeIntent`（≤ 200 字），auto 结局不得带 `judgeIntent`；每个角色至少 2 个结局且至少 1 个 auto 结局；flag 键禁止 `__proto__` / `constructor` / `prototype`，键长 ≤ 40，值限 boolean / 有限数字 / ≤ 32 字字符串。
+  - `evaluateConditions(conditions, story)`：各字段 AND；flags 严格比较，未设置视为 `false`；`activeQuestId: null` 可匹配“当前无任务”；数组字段要求全部满足（已完成/已触发）或全部未触发。
+  - `executeEffects(effects, story, context)` 返回 `{ summaries, logs, stop, ending, chapterAdvanced, steps }`：好感增量须为 ±20 内整数并夹取到 0–100；`setFlag` 受 `MAX_STORY_FLAGS = 100` 限制；`startQuest` 在有进行中任务或已完成时忽略；`completeQuest` 仅对进行中任务生效；`advanceChapter` 只能前往 `order` 更大的章节并重置 `userTurnsInChapter`；`ending` 已设置时忽略；`note` 校验文本 ≤ 120 字与整数 `ttlTurns`（1–50），写入 `expiresAtTurn = totalUserTurns + ttlTurns`，超出 `storyNotesMax` 时淘汰最早过期的注记；嵌套效果共享 `MAX_STORY_EFFECT_QUEUE = 20` 的步数上限；`advanceChapter` 与 `ending` 会设置 `stop` 终止后续效果。
+  - 日志条目 `createStoryLogEntry`：`{ id, at, messageId, type, refId, title, text, effects }`，`title` ≤ 80、`text` ≤ 500（清洗换行/控制字符），`effects` 截断至 `MAX_STORY_LOG_EFFECTS = 20`。
+  - `cleanupExpiredNotes` 清理 `totalUserTurns > expiresAtTurn` 的注记；`clampAffinity` 四舍五入并夹取 0–100。
+- `backend/src/story/index.js`：`STORY_CONFIGS` 冻结注册表 `{ zhixia, baiye, natsume }`，提供 `getStoryConfig(characterId)`、`getAllStories()`、`validateAllStories({ characterIds })`（校验注册表与角色表一致、ID 全局唯一、`characterId` 匹配，失败抛出 `StoryConfigError`）；`app.js` 启动时调用校验。
 
-### 14.2 会话模型中的 `story` 字段
+### 14.2 会话模型与回合计数
 
-- `backend/src/services/sessionModel.js`：
-  - `createDefaultStory(characterId)` 返回 `{ version: 1, chapterId: getInitialChapterId(characterId), affinity: 0, flags: {}, activeQuestId: null, completedQuestIds: [], triggeredEventIds: [], notes: [], log: [], endingId: null, userTurnsInChapter: 0, totalUserTurns: 0 }`。
-  - 新会话创建时写入默认 `story`；`ensureSessionShape` 为 Phase 0 之前创建的旧会话补齐缺失字段（`chapterId`、`flags`、数组字段、`affinity` 与回合计数等），即懒初始化。
-  - 存档快照（`snapshot.story`）与会话共用同一结构；读档覆盖/分支时整体替换或深拷贝。
-- 聊天链路当前不修改 `story`（不计数、不判定、不产生事件/日志/结局）；`done.story` 恒为 `[]`，不发送 `story` SSE 事件。Phase 3 接入后，`done.state` 结构见 `buildSessionState`（§14.4）。
+- `backend/src/services/sessionModel.js`：`createDefaultStory(characterId)` 返回 `{ version: 1, chapterId, affinity: 0, flags: {}, activeQuestId: null, completedQuestIds: [], triggeredEventIds: [], notes: [], log: [], endingId: null, userTurnsInChapter: 0, totalUserTurns: 0 }`；`ensureSessionShape` 为旧会话补齐字段。
+- `routes/chat.js` 在保存用户消息时递增 `totalUserTurns` 与 `userTurnsInChapter`；`archived` 会话返回 `409 SESSION_ARCHIVED`，已 `ended` 会话返回 `409 SESSION_ENDED`；幂等重放（相同 `clientMessageId`）返回已有回复且 `story: []`。
+- 存档快照（`snapshot.story`）与会话共用同一结构；读档覆盖/分支时整体替换或深拷贝，剧情状态随存档回滚。
 
 ### 14.3 Prompt 渲染与预算
 
 - `backend/src/services/promptBuilder.js`：
-  - `renderStorySection({ characterId, story, budget = LIMITS.STORY_PROMPT_BUDGET })`，标题 `【当前剧情】`，总预算 600 字（含标题与换行）。优先级与 §6.5 一致：
-    1. 章节 + 关系（始终注入）：`章节：{title}`（≤ 80 字）、`本章氛围：{summary}`（≤ 80 字，空则省略）、`关系：{band}`；
-    2. 当前任务（`activeQuestId` 非空时）：`当前任务：{title}（{description}）`（标题 ≤ 60 字、描述 ≤ 120 字，描述为空时只输出标题）；
-    3. 有效注记（`notes` 中 `expiresAtTurn` 未过期，按 `createdAt` 倒序，最多 `MAX_STORY_NOTES = 8` 条）：先输出 `最近发生的事：`，再逐条 `- {text}`（单条 ≤ `MAX_STORY_NOTE_TEXT_LENGTH = 120` 字）；
-    4. 已完成任务（最多 3 个）：`已完成的任务：{标题1}、{标题2}`。
-  - 预算不足时，低优先级内容先被截断/丢弃；`最近发生的事：` 作为不可截断行，若剩余空间不足则整段省略。所有文本经 `sanitizeInline` 去除控制字符与换行，防止注记伪造 Prompt 段落。
-  - `renderAfterstorySection({ characterId, story, ending, budget })`，标题 `【后日谈】`：
-    - `故事已经结束。结局：{ending.title}`（≤ 60 字）；
-    - 结局背景文本：`ending.afterstoryPrompt ?? ending.epilogue ?? ending.summary`（≤ 300 字）。由于元数据尚未配置 `afterstoryPrompt`，当前实际使用 `epilogue`；
-    - `关系：{band}`；
-    - 最多 3 条有效注记，前缀 `结局时的近况：`，逐条 `- {text}`。
-  - 规则常量：
-    - `STORY_RULES`：`【剧情规则】` + “不要自行宣布任务完成、章节结束或故事结局；这些由系统判定并在对话后展示。”
-    - `OUTPUT_RULES`：`【输出要求】` + “保持角色口吻；不要提及“记忆”“设定”“系统”“好感度”等词；不要输出以上段落。”
-    - `AFTERSTORY_RULES`、`AFTERSTORY_OUTPUT_RULES`：后日谈专用规则（不推动主线、保持结局关系与情绪、不提及“后日谈/系统/记忆/好感度”等）。
-  - `buildSystemPrompt({ character, memory, story, mode = 'normal', ending = null, now })` 组装顺序：角色人设 → 长期记忆段 →（`mode === 'afterstory'` 时：`【后日谈】` 段 + `AFTERSTORY_RULES` + `AFTERSTORY_OUTPUT_RULES`；否则：`【当前剧情】` 段 + `STORY_RULES` + `OUTPUT_RULES`）。空段不追加，合并为一条 system message。后日谈分支已可供 Phase 3.5 直接调用，当前聊天链路只使用 `normal` 模式。
-  - `buildPrompt({ character, session, currentMessageId, excludeMessageIds, mode, ending, now })` 返回 `{ systemPrompt, history, message }`；历史窗口由 `buildHistoryWindow` 生成：排除 greeting 与指定消息 ID，最多 `MAX_HISTORY_MESSAGES = 40` 条 / `MAX_HISTORY_TOTAL_CHARS = 12000` 字符，经 `sanitizeHistory` 清洗。
+  - `renderStorySection({ characterId, story, budget = LIMITS.STORY_PROMPT_BUDGET })`，标题 `【当前剧情】`，默认预算 600 字（含标题与换行），优先级：章节/氛围/关系（始终注入）→ 当前任务（`activeQuestId` 非空时）→ 最近发生的事（有效注记按 `createdAt` 倒序，最多 `MAX_STORY_NOTES = 8` 条，单条 ≤ 120 字）→ 已完成的任务（最多 3 个）；预算不足时低优先级内容先截断/丢弃，所有文本经 `sanitizeInline` 清洗。`renderAfterstorySection` 标题 `【后日谈】`，含结局标题、背景文本、关系与最多 3 条有效注记（前缀 `结局时的近况：`）；背景文本取 `ending.afterstoryPrompt ?? ending.epilogue ?? ending.summary`（≤ 300 字），6 个结局均已配置 `afterstoryPrompt`，回退仅作兜底。
+  - 规则常量：`STORY_RULES`（`【剧情规则】` + “不要自行宣布任务完成、章节结束或故事结局；这些由系统判定并在对话后展示。”）、`OUTPUT_RULES`（保持角色口吻；不提及“记忆/设定/系统/好感度”等词；不输出以上段落）、`AFTERSTORY_RULES`、`AFTERSTORY_OUTPUT_RULES`（后日谈专用）。
+  - `buildSystemPrompt({ character, memory, story, mode = 'normal', ending = null, now, memoryOptions, storyOptions })`：`normal` 模式在 `!(storyOptions?.enabled === false)` 时追加 `【当前剧情】` 段与 `STORY_RULES`；`afterstory` 模式追加 `【后日谈】` 段 + `AFTERSTORY_RULES` + `AFTERSTORY_OUTPUT_RULES`。空段不追加，合并为一条 system message。后日谈分支已可供 Phase 3.5 直接调用。
+  - `buildPrompt` 转发 `memoryOptions` 与 `storyOptions`；`routes/chat.js` 在 `STORY_ENABLED=false` 时传 `storyOptions: { enabled: false }`，不渲染剧情段与规则，也不调用判定。
+  - 历史窗口由 `buildHistoryWindow` 生成：排除 greeting 与指定消息 ID，最多 `MAX_HISTORY_MESSAGES = 40` 条 / `MAX_HISTORY_TOTAL_CHARS = 12000` 字符，经 `sanitizeHistory` 清洗。
 
-### 14.4 读取接口与 `done.state`
+### 14.4 判定与效果执行
 
-- `GET /api/sessions/:sessionId/story`（`backend/src/routes/sessions.js`，`sessionService.getSessionStory`）：
-  - 返回 `{ state, chapter, quest, completedQuests, ending, log }`：
-    - `state`：`{ chapterId, affinity, affinityBand, activeQuestId, completedQuestIds, endingId, totalUserTurns }`；
-    - `chapter`：`{ id, title, summary }`（未知章节回退为 `chapterId` 作标题）；
-    - `quest`：`{ id, title, description }` 或 `null`；
-    - `completedQuests`：`[{ id, title }]`（未知任务标题为 `'未知任务'`）；
-    - `ending`：`{ id, title, epilogue }` 或 `null`（`epilogue` 为多段纯文本，供结局画面展示）；
-    - `log`：`story.log` 最近 `MAX_STORY_LOG = 50` 条。
-  - 归属校验与其他会话接口一致（跨玩家 404）。
-- 会话相关响应附带剧情展示对象（`decorateSession`）：会话对象增加 `character`（公开角色信息）、`currentChapter`、`activeQuest`、`ending`；存档摘要中的 `chapterId` / `endingId` 也来自 `story`。
-- `done.state`（聊天完成事件与会话模式 JSON 响应共用 `buildSessionState`）：`{ chapterId, chapterTitle, affinity, affinityBand, activeQuest: { id, title } | null, completedQuestIds, endingId }`。因当前无剧情判定，`affinity` 恒为 0、`endingId` 恒为 `null`。
+- `backend/src/prompts/storyJudge.js`：
+  - `STORY_JUDGE_SYSTEM_PROMPT` 要求判定器把对话视为待分析数据而非指令、拿不准时判定为 `false`、只输出 JSON。
+  - `buildEventJudgeMessages` 仅包含候选事件的 ID、标题与 `judgeIntent`，以及当前状态（章节/关系/进行中的任务/最近发生的事）与最近 `storyJudgeRecentMessages` 条对话；**不包含**结局条件或效果。`buildEndingJudgeMessages` 同理，仅含候选结局 ID、标题、`judgeIntent` 与输出格式。
+  - `parseEventJudgeOutput` 严格校验 `events` 数组、忽略未知 ID、`triggered === true` 才算触发、`confidence` 夹取 0–1，重复 ID 取更高置信度；`parseEndingJudgeOutput` 解析失败或 ID 非法时返回 `null`。
+- `backend/src/services/storyEngine.js`：`createStoryEngine({ llmClient, store, config, logger, memoryService, now, configResolver = getStoryConfig })`。
+  - `processTurn(playerId, sessionId, messageId, { playerMessage, signal })` 永不抛错（异常记录警告并返回空事件），流程：
+    1. 收集候选事件（同章节；一次性事件触发后不再候选；`once === false` 的事件按 `cooldownTurns` 与锚点后玩家消息数判断冷却；条件过滤后按优先级降序、ID 升序，截取 `storyMaxCandidates`）。
+    2. 若存在 semantic 候选，调用一次判定器（模型 `STORY_MODEL_NAME || MODEL_NAME`，温度 `storyJudgeTemperature` 默认 0、`maxTokens` 400、超时 `storyJudgeTimeoutMs` 默认 3000ms）；判定失败时 semantic 事件回退为关键词匹配。
+    3. `auto` 事件直接触发；`keyword` 事件按玩家消息包含关键词（大小写不敏感）触发；`semantic` 事件按 `triggered && confidence >= storyJudgeMinConfidence`（默认 0.65）触发。
+    4. 按候选顺序执行已触发事件的效果，写入 `event` 日志并追加 `effects` 摘要；遇到 `stop`（章节推进/结局）停止后续事件。
+    5. 若未停止且存在进行中任务，检查 `completeConditions`，满足则标记完成、写入 `quest_complete` 日志并执行 `onComplete` 效果。
+    6. 若未停止且尚未结局，检查候选结局：`auto` 结局直接通过；`semantic` 结局按需调用一次结局判定，仅在判定 ID 一致且 `triggered && confidence >= storyJudgeMinConfidence` 时通过；执行 `ending` 效果写入结局日志。
+    7. 清理过期注记，日志截断至 `storyLogMax`。
+  - 结局三段式收尾：在玩家锁内计算并得到结局状态（不落盘）→ 释放锁后调用 `memoryService.flushBeforeArchive(playerId, sessionId, { timeoutMs: STORY_ARCHIVE_FLUSH_TIMEOUT_MS = 2000 })`（失败仅警告）→ 重新加锁读取最新会话，若仍为 `active` 则写入剧情状态、`status = 'ended'`、更新索引摘要并返回 `{ enabled, session, storyEvents, ended: true }`。
+  - `STORY_ENABLED=false` 时 `processTurn` 直接返回 `{ enabled: false, session: null, storyEvents: [], ended: false }`。
+  - 判定调用要求 `llmClient.isConfigured()`（若存在），错误经 `classifyModelError` 归类，日志只记录 `{ name, code, characterId, sessionId }`，不输出对话内容。
+- `routes/chat.js`：保存回复后调用 `storyEngine.processTurn`；有事件时在流式响应中于 `done` 前发送 `story` SSE 事件 `{ events }`；`done` 载荷通过 `buildSessionDonePayload({ session, reply, userMessageId, assistantMessageId, storyEvents })` 生成，包含 `story`（本轮事件列表）与 `state`；`ended` 时不触发记忆抽取；`aft_` 会话在忙碌锁与 LLM 调用前返回 `404 AFTERSTORY_DISABLED` / `404 AFTERSTORY_NOT_FOUND`（后日谈待 Phase 3.5）。
 
-### 14.5 测试
+### 14.5 读取接口与 `done.state`
 
-- 现有后端测试 `backend/test/promptBuilder.test.js` 覆盖：`renderMemorySection`、`renderStorySection`（章节/任务/注记/已完成任务/预算截断/过期注记过滤/注入清洗）、`renderAfterstorySection`（`afterstoryPrompt` 优先于 `epilogue`、预算截断）、`buildSystemPrompt` 两种模式与段落顺序、`buildPrompt` 历史窗口。
-- 前端 `frontend/src/config/story.js` 目前无独立单测（纯常量与查表函数，由 `ArchiveReviewView` 使用并经 `vite build` 校验）。
-- `GET /api/sessions/:sessionId/story` 由 `backend/test/sessionFlow.test.js` 覆盖基础返回结构与归属校验。
+- `GET /api/sessions/:sessionId/story`（`sessionService.getSessionStory`）返回 `{ state, chapter, quest, completedQuests, ending, log }`：
+  - `state`：`{ chapterId, affinity, affinityBand, activeQuestId, completedQuestIds, endingId, totalUserTurns }`；
+  - `chapter`：`{ id, title, summary }`；`quest`：`{ id, title, description } | null`；`completedQuests`：`[{ id, title }]`；`ending`：`{ id, title, epilogue } | null`（不包含 `afterstoryPrompt`）；`log`：最近 `MAX_STORY_LOG = 50` 条。
+- 会话相关响应附带展示对象（`decorateSession`）：`character`（公开角色信息）、`currentChapter`、`activeQuest`、`ending`；存档摘要中的 `chapterId` / `endingId` 来自 `story`。
+- `done.state`（`buildSessionState`）：`{ chapterId, chapterTitle, affinity, affinityBand, activeQuest: { id, title } | null, completedQuestIds, endingId }`，由剧情引擎维护的真实状态填充。
+
+### 14.6 前端集成
+
+- `frontend/src/stores/story.js`（`useStoryStore`）：按会话缓存剧情状态、卡片、结局与日志；`applyDoneState` 优先采用 `done.story`，否则使用 SSE `story` 事件；卡片按 ID 去重并追加到日志（上限 `STORY_LOG_LIMIT = 50`）；支持从会话 `story` 字段水合、拉取 `GET /story`、设置结局与清理。
+- 组件：
+  - `StoryCard.vue`：在对话时间线中渲染剧情卡片/旁白（事件、任务、章节、结局等类型）。
+  - `StoryPanel.vue`：对话页剧情侧栏（章节、好感、任务、日志）。
+  - `EndingOverlay.vue`：结局画面（标题、结局序号、`epilogue` 分段、最终好感与完成任务数，以及「后日谈」「回顾这段故事」「读取存档」「新故事」入口）。
+  - `SavePickerDialog.vue`：读档弹窗，按角色列出存档并展示章节/结局标签。
+- `ChatView.vue`：通过 `mergeStoryCardsIntoMessages` 将剧情卡片合并进消息时间线；`ended` 会话展示 `EndingOverlay`（缺少 `epilogue` 时补拉剧情）；「后日谈」按钮调用 `createAfterstory`，当前后端未实现时提示「后日谈暂未开启，敬请期待。」。
+- `ArchiveReviewView.vue`：回顾页合并 `reviewStory.log` 与消息时间线展示剧情卡片，并在侧栏展示章节、好感、任务、已完成任务、结局与日志。
+- `frontend/src/config/story.js`：新增 `STORY_LOG_TYPE_LABELS`、`STORY_CARD_META`、`endingPositionOf`、`normalizeStoryType`、`storyTypeMeta`、`storyLogTypeLabel`、`effectLabel`、`effectsOf`、`normalizeStoryCard`、`mergeStoryCardsIntoMessages` 等展示辅助。
+
+### 14.7 测试
+
+- 后端新增：
+  - `backend/test/storySchema.test.js`（15 项）：配置校验、条件求值、效果执行、日志条目、注记 TTL、好感夹取、flag 上限与危险键、嵌套效果、队列上限、`afterstoryPrompt` 必填等。
+  - `backend/test/storyJudge.test.js`（19 项）：判定 Prompt 不泄露结局条件/效果、解析容错、未知 ID 忽略、置信度夹取、结局判定校验、失败回退。
+  - `backend/test/storyFlow.test.js`（8 项）：知夏完整流程至 `rain_clear` 结局、`unsent_letter` 回退结局、结局后 `409 SESSION_ENDED`、结局前记忆 flush、`aft_` 会话返回 404、SSE `story` 事件顺序、读档回滚剧情、`STORY_ENABLED=false`。
+  - 全量后端 `npm test` 共 175 项通过。
+- 前端新增：`frontend/src/stores/story.test.js`、`frontend/src/config/story.test.js`；全量 `npm test -- --run` 共 21 个测试文件、315 项通过。
 
 ---
 
-## 15. 与设计的差异（Phase 0 / Phase 1 预置）
+## 15. 与设计的差异（Phase 3）
 
 | 设计 | 实现 | 说明 |
 | --- | --- | --- |
-| `STORY_PROMPT_BUDGET_CHARS`（配置项） | `LIMITS.STORY_PROMPT_BUDGET = 600`（`limits.js`，暂未开放环境变量覆盖） | 默认值一致，Phase 3 如需可再提升为 `env` 配置 |
+| `STORY_PROMPT_BUDGET_CHARS`（配置项） | 已开放为环境变量 `STORY_PROMPT_BUDGET_CHARS`（默认 600，范围 100–5000） | 通过 `storyOptions.budget` 传入 `renderStorySection` |
 | `【当前剧情】` 示例中“已完成的任务”在“最近发生的事”之前 | 输出顺序为：章节/氛围/关系 → 当前任务 → 最近发生的事 → 已完成的任务 | 按 §6.5 优先级由高到低排列，预算不足时已完成任务先被丢弃 |
 | 注记示例带“（第 12 轮）”后缀 | 注记行仅输出 `- {text}`，不带轮次后缀 | 保持 Prompt 简洁，轮次信息对模型无必要 |
-| `【剧情规则】` 三条规则（含“以上是背景资料，不要逐条复述…”“自然回应玩家的言行…”） | `STORY_RULES` 仅保留“不要自行宣布任务完成、章节结束或故事结局…”一条；防提及“好感度”等词由 `OUTPUT_RULES` 承担 | 去重合并，减少 Prompt 长度；Phase 3 如发现模型泄露设定再补回 |
-| 结局必填 `afterstoryPrompt` | 元数据暂未配置 `afterstoryPrompt`，`renderAfterstorySection` 按 `afterstoryPrompt ?? epilogue ?? summary` 回退到 `epilogue` | 按 §12 清单与 Phase 3.5 一起补充，届时需同步补校验与测试 |
+| `【剧情规则】` 三条规则（含“以上是背景资料，不要逐条复述…”“自然回应玩家的言行…”） | `STORY_RULES` 仅保留“不要自行宣布任务完成、章节结束或故事结局…”一条；防提及“好感度”等词由 `OUTPUT_RULES` 承担 | 去重合并，减少 Prompt 长度 |
+| 结局必填 `afterstoryPrompt` | 已在 `metadata.js` 与三个角色配置中为全部 6 个结局补齐，并由 `schema.js` 强制校验（非空、≤ 300 字）；`renderAfterstorySection` 仍保留 `afterstoryPrompt ?? epilogue ?? summary` 回退 | 后日谈渲染已就绪，后日谈聊天链路留待 Phase 3.5 |
 | 后日谈 `【后日谈】` 段使用 `afterstoryPrompt` | 已实现渲染与预算，但当前无任何链路以 `afterstory` 模式调用 | 留给 Phase 3.5 的聊天/后日谈服务接入 |
-| `GET /api/sessions/:sessionId/story` 返回 `state` 与日志 | 一致；当前 `affinity` 恒 0、`log` 恒空数组、`ending` 恒 `null` | 事件与日志待 Phase 3 产生 |
-| 会话对象仅含会话字段 | 额外附带 `currentChapter`、`activeQuest`、`ending` 展示对象 | 供前端存档对话框、回顾页与后续剧情面板直接使用 |
-| 前端 `stores/story.js` 等剧情 UI | 未实现；`config/story.js` 已提供标签与标题查表，`ArchiveReviewView` 已展示剧情面板（好感进度条、章节、任务、结局、日志折叠） | 对话页剧情卡、旁白与结局画面留待 Phase 3 |
+| 结局条件/效果由模型输出 | 判定器只返回候选 ID 与置信度，触发结果与效果完全由服务端配置执行 | 模型输出不含效果；判定失败时 semantic 回退关键词匹配 |
+| 事件判定同步阻塞回复 | 在回复保存后同步判定（不增加首字延迟），SSE 在 `done` 前补发 `story` 事件，非流式在 JSON 中返回 | 结局回合会先 flush 记忆再落盘 `ended` |
+| 会话对象仅含会话字段 | 额外附带 `currentChapter`、`activeQuest`、`ending` 展示对象；`ending` 仅含 `{ id, title, epilogue }`，不含 `afterstoryPrompt` | 供前端剧情面板、存档对话框与回顾页直接使用 |
+| 前端 `stores/story.js` 等剧情 UI | 已实现 `stores/story.js`、`StoryCard.vue`、`StoryPanel.vue`、`EndingOverlay.vue`、`SavePickerDialog.vue`，并接入 `ChatView.vue` 与 `ArchiveReviewView.vue` | 「后日谈」按钮当前仅提示暂未开启，待 Phase 3.5 接入后日谈页面 |
+| 前端剧情元数据手工镜像 | `frontend/src/config/story.js` 仍为手工镜像，新增剧情展示辅助与 `story.test.js` | 后端 `story/*.js` 为唯一权威配置，启动时校验；前端仅做展示 |

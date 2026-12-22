@@ -7,15 +7,24 @@ import CharacterNav from '@/components/CharacterNav.vue';
 import CharacterStage from '@/components/CharacterStage.vue';
 import ChatComposer from '@/components/ChatComposer.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import EndingOverlay from '@/components/EndingOverlay.vue';
+import LoadSaveDialog from '@/components/LoadSaveDialog.vue';
 import MemoryPanel from '@/components/MemoryPanel.vue';
 import MessageBubble from '@/components/MessageBubble.vue';
 import SaveDialog from '@/components/SaveDialog.vue';
+import SavePickerDialog from '@/components/SavePickerDialog.vue';
+import StoryCard from '@/components/StoryCard.vue';
+import StoryPanel from '@/components/StoryPanel.vue';
 import TypingIndicator from '@/components/TypingIndicator.vue';
+import { createAfterstory } from '@/api/afterstory';
 import { toApiError } from '@/api/http';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { SITE_TITLE, STAGE_COLLAPSED_KEY } from '@/config/constants';
+import { chapterTitleOf, mergeStoryCardsIntoMessages } from '@/config/story';
+import { useArchiveStore } from '@/stores/archive';
 import { useCharacterStore } from '@/stores/characters';
 import { hasConversation, useChatStore } from '@/stores/chat';
+import { useStoryStore } from '@/stores/story';
 import { useToastStore } from '@/stores/toast';
 import { buildDefaultSaveName } from '@/utils/saveFormat';
 
@@ -23,6 +32,8 @@ const route = useRoute();
 const router = useRouter();
 const characterStore = useCharacterStore();
 const chatStore = useChatStore();
+const storyStore = useStoryStore();
+const archiveStore = useArchiveStore();
 const toast = useToastStore();
 
 const scrollEl = ref(null);
@@ -35,6 +46,15 @@ const saveOpen = ref(false);
 const saveBusy = ref(false);
 const saveError = ref('');
 const memoryOpen = ref(false);
+const chapterBanner = ref(null);
+const endingBusy = ref('');
+const endingError = ref('');
+const epilogueRequested = ref('');
+const savePickerOpen = ref(false);
+const endingLoadDialog = ref({ open: false, save: null });
+const endingLoadBusy = ref(false);
+const endingLoadError = ref('');
+let chapterBannerTimer = null;
 
 function readStageCollapsed() {
   try {
@@ -147,6 +167,51 @@ const defaultSaveName = computed(() =>
 );
 const saveMessageCount = computed(() => messages.value.length);
 const warningText = computed(() => chatStore.storageWarning || chatStore.serverWarning);
+
+/* ---------------- 剧情引擎 ---------------- */
+
+const storyEntry = computed(() => storyStore.entryOf(sessionId.value));
+const storyLog = computed(() =>
+  chatStore.serverMode && storyEntry.value ? storyEntry.value.log || [] : [],
+);
+const timeline = computed(() => mergeStoryCardsIntoMessages(messages.value, storyLog.value));
+const endingOverlay = computed(() => {
+  if (sessionStatus.value !== 'ended') return null;
+  const entryEnding = storyEntry.value?.ending;
+  if (entryEnding?.id) return entryEnding;
+  const sessionEnding = session.value?.ending;
+  return sessionEnding?.id ? sessionEnding : null;
+});
+const endingAffinity = computed(() => {
+  const raw = storyEntry.value?.state?.affinity ?? session.value?.story?.affinity;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.trunc(value))) : 0;
+});
+const endingQuestCount = computed(() => {
+  const entry = storyEntry.value;
+  if (entry?.completedQuests?.length) return entry.completedQuests.length;
+  if (entry?.state?.completedQuestIds?.length) return entry.state.completedQuestIds.length;
+  const ids = session.value?.story?.completedQuestIds;
+  return Array.isArray(ids) ? ids.length : 0;
+});
+const endingDisplayError = computed(() => {
+  if (endingError.value) return endingError.value;
+  const entry = storyEntry.value;
+  if (entry?.error && !entry.ending?.epilogue) return entry.error;
+  return '';
+});
+const endingLoadDialogSave = computed(() => {
+  const save = endingLoadDialog.value.save;
+  if (!save) return null;
+  return {
+    name: save.name,
+    characterName: character.value?.name || '',
+    chapterTitle: chapterTitleOf(save.characterId || characterId.value, save.chapterId),
+    messageCount: save.messageCount,
+    createdAt: save.createdAt,
+  };
+});
+const endingLoadHasActive = computed(() => sessionStatus.value === 'active');
 
 const chapter = computed(() => {
   const index = characterStore.list.findIndex((item) => item.id === characterId.value);
@@ -462,6 +527,163 @@ async function submitSave({ name, note }) {
   }
 }
 
+/* ---------------- 结局与章节提示 ---------------- */
+
+function clearChapterBanner() {
+  if (chapterBannerTimer !== null) {
+    clearTimeout(chapterBannerTimer);
+    chapterBannerTimer = null;
+  }
+  chapterBanner.value = null;
+}
+
+function showChapterBanner(title, summary = '') {
+  if (!title) return;
+  clearChapterBanner();
+  chapterBanner.value = { title, summary };
+  chapterBannerTimer = setTimeout(() => {
+    chapterBannerTimer = null;
+    chapterBanner.value = null;
+  }, 2000);
+}
+
+function resetEndingUi() {
+  endingBusy.value = '';
+  endingError.value = '';
+  epilogueRequested.value = '';
+  savePickerOpen.value = false;
+  endingLoadDialog.value = { open: false, save: null };
+  endingLoadBusy.value = false;
+  endingLoadError.value = '';
+  clearChapterBanner();
+}
+
+function resetLoadDialogState() {
+  endingBusy.value = '';
+  endingError.value = '';
+  savePickerOpen.value = false;
+  endingLoadDialog.value = { open: false, save: null };
+  endingLoadBusy.value = false;
+  endingLoadError.value = '';
+}
+
+async function onEndingAfterstory() {
+  const sid = sessionId.value;
+  if (!sid || endingBusy.value) return;
+  endingBusy.value = 'afterstory';
+  endingError.value = '';
+  try {
+    const result = await createAfterstory(sid);
+    const afterstoryId =
+      (typeof result?.afterstory?.id === 'string' && result.afterstory.id) ||
+      (typeof result?.afterstoryId === 'string' && result.afterstoryId) ||
+      (typeof result?.id === 'string' && result.id) ||
+      '';
+    const routeReady = typeof router.hasRoute === 'function' && router.hasRoute('afterstory');
+    if (!afterstoryId || !routeReady) {
+      endingError.value = '后日谈暂未开启，敬请期待。';
+      toast.info('后日谈暂未开启');
+      return;
+    }
+    await router.push({ name: 'afterstory', params: { afterstoryId } });
+  } catch (error) {
+    const apiError = toApiError(error);
+    const unavailable =
+      apiError.status === 404 ||
+      apiError.status === 405 ||
+      apiError.status === 501 ||
+      apiError.code === 'AFTERSTORY_DISABLED' ||
+      apiError.code === 'AFTERSTORY_UNAVAILABLE' ||
+      apiError.code === 'AFTERSTORY_NOT_FOUND' ||
+      apiError.code === 'NOT_FOUND';
+    if (unavailable) {
+      endingError.value = '后日谈暂未开启，敬请期待。';
+      toast.info('后日谈暂未开启');
+    } else {
+      endingError.value = apiError.message || '后日谈开启失败，请稍后再试。';
+    }
+  } finally {
+    endingBusy.value = '';
+  }
+}
+
+function onEndingReview() {
+  if (!sessionId.value) return;
+  router.push({ name: 'archive-session', params: { id: sessionId.value } });
+}
+
+function openEndingLoad() {
+  if (endingBusy.value) return;
+  endingError.value = '';
+  endingLoadError.value = '';
+  savePickerOpen.value = true;
+}
+
+function closeEndingLoadPicker() {
+  if (endingLoadBusy.value) return;
+  savePickerOpen.value = false;
+}
+
+function onEndingSaveSelected(save) {
+  if (!save) return;
+  savePickerOpen.value = false;
+  endingLoadError.value = '';
+  endingLoadDialog.value = { open: true, save };
+}
+
+function closeEndingLoadDialog() {
+  if (endingLoadBusy.value) return;
+  endingLoadDialog.value = { open: false, save: null };
+  endingLoadError.value = '';
+}
+
+async function confirmEndingLoad(mode) {
+  const save = endingLoadDialog.value.save;
+  if (!save || endingLoadBusy.value) return;
+  endingLoadBusy.value = true;
+  endingLoadError.value = '';
+  try {
+    const result = await archiveStore.loadSave(save.id, mode);
+    const loaded = result?.session || null;
+    const name = loaded?.character?.name || character.value?.name || '';
+    toast.success(`已读取「${save.name || '存档'}」${name ? ` · ${name}` : ''}`);
+    endingLoadDialog.value = { open: false, save: null };
+    savePickerOpen.value = false;
+    endingError.value = '';
+    stickToBottom.value = true;
+    await nextTick();
+    scheduleScroll({ smooth: false });
+  } catch (error) {
+    endingLoadError.value = toApiError(error).message || '读取存档失败，请稍后再试。';
+  } finally {
+    endingLoadBusy.value = false;
+  }
+}
+
+async function onEndingNewStory() {
+  const id = characterId.value;
+  if (!id || endingBusy.value) return;
+  endingBusy.value = 'new-story';
+  endingError.value = '';
+  try {
+    const ok = await chatStore.startNew(id);
+    if (ok === false) {
+      endingError.value = chatStore.serverWarning || '开启新故事失败，请稍后再试。';
+      toast.error(endingError.value);
+      return;
+    }
+    endingError.value = '';
+    stickToBottom.value = true;
+    await nextTick();
+    scheduleScroll({ smooth: false });
+    composerRef.value?.focus();
+  } catch (error) {
+    endingError.value = toApiError(error).message || '开启新故事失败，请稍后再试。';
+  } finally {
+    endingBusy.value = '';
+  }
+}
+
 /* ---------------- 监听 ---------------- */
 
 watch(
@@ -473,6 +695,7 @@ watch(
     saveOpen.value = false;
     saveError.value = '';
     memoryOpen.value = false;
+    resetEndingUi();
     // 切换角色时先刷新旧角色缓冲并取消上一角色的待执行滚动
     chatStore.flushStreaming();
     cancelScheduledScroll();
@@ -523,6 +746,49 @@ watch(
   },
 );
 
+watch(sessionId, () => {
+  resetLoadDialogState();
+});
+
+// 章节推进：仅当同一会话内章节发生变化时短暂展示横幅（初次载入 / 切换会话不展示）
+watch(
+  () => [sessionId.value, storyEntry.value?.state?.chapterId || ''],
+  (next, prev) => {
+    const sid = next?.[0] || '';
+    const chapterId = next?.[1] || '';
+    const prevSid = prev?.[0] || '';
+    const prevChapterId = prev?.[1] || '';
+    if (!sid) {
+      clearChapterBanner();
+      return;
+    }
+    if (sid !== prevSid || !prevChapterId) return;
+    if (chapterId && chapterId !== prevChapterId) {
+      const chapter = storyEntry.value?.chapter;
+      showChapterBanner(
+        chapter?.title || chapterTitleOf(characterId.value, chapterId),
+        chapter?.summary || '',
+      );
+    }
+  },
+  { immediate: true },
+);
+
+// 结局已达成但装饰会话尚未携带 epilogue 时，补拉一次完整剧情状态
+watch(
+  () => {
+    const ending = endingOverlay.value;
+    if (!chatStore.serverMode || !sessionId.value || !ending?.id || ending.epilogue) return '';
+    return `${sessionId.value}:${ending.id}`;
+  },
+  (key) => {
+    if (!key || epilogueRequested.value === key) return;
+    epilogueRequested.value = key;
+    storyStore.fetchStory(sessionId.value, { characterId: characterId.value });
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   chatStore.resumeStreaming();
   init();
@@ -530,6 +796,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   unmounted = true;
+  clearChapterBanner();
   cancelScheduledScroll();
   programmaticScroll = false;
   // 卸载时暂停显示队列并清理定时器；未展示内容保留在队列中，重新挂载或 done 时继续处理
@@ -669,6 +936,20 @@ onUnmounted(() => {
             <span>{{ warningText }}</span>
           </p>
 
+          <StoryPanel
+            v-if="chatStore.serverMode && storyEntry"
+            :story="storyEntry"
+            :character-id="characterId"
+            :frozen="readOnly"
+          />
+
+          <Transition name="chapter-banner">
+            <div v-if="chapterBanner" class="chapter-banner" role="status" aria-live="polite">
+              <span class="chapter-banner__eyebrow">章节推进</span>
+              <p class="chapter-banner__title">{{ chapterBanner.title }}</p>
+            </div>
+          </Transition>
+
           <div class="dialogue__body">
             <div ref="scrollEl" class="dialogue__scroll" @scroll.passive="onScroll">
               <div class="dialogue__messages" role="log" aria-live="polite" aria-relevant="additions text">
@@ -691,12 +972,14 @@ onUnmounted(() => {
                 </div>
 
                 <template v-else>
-                  <MessageBubble
-                    v-for="message in messages"
-                    :key="message.id"
-                    :message="message"
-                    :character="character"
-                  />
+                  <template v-for="item in timeline" :key="item.key">
+                    <MessageBubble
+                      v-if="item.kind === 'message'"
+                      :message="item.message"
+                      :character="character"
+                    />
+                    <StoryCard v-else :card="item.card" />
+                  </template>
 
                   <MessageBubble
                     v-if="streamingMessage"
@@ -797,6 +1080,22 @@ onUnmounted(() => {
             @send="onSend"
             @stop="onStop"
           />
+
+          <EndingOverlay
+            v-if="endingOverlay && chatStore.serverMode"
+            :ending="endingOverlay"
+            :character-name="character.name"
+            :character-id="characterId"
+            :affinity="endingAffinity"
+            :completed-quest-count="endingQuestCount"
+            :busy="endingBusy"
+            :error="endingDisplayError"
+            :epilogue-loading="Boolean(storyEntry?.loading)"
+            @afterstory="onEndingAfterstory"
+            @review="onEndingReview"
+            @load-save="openEndingLoad"
+            @new-story="onEndingNewStory"
+          />
         </section>
       </main>
     </div>
@@ -829,6 +1128,24 @@ onUnmounted(() => {
       :read-only="readOnly"
       :extract-disabled-reason="memoryExtractDisabledReason"
       @close="closeMemory"
+    />
+
+    <SavePickerDialog
+      :open="savePickerOpen"
+      :character-id="characterId"
+      :character-name="character?.name || ''"
+      @select="onEndingSaveSelected"
+      @cancel="closeEndingLoadPicker"
+    />
+
+    <LoadSaveDialog
+      :open="endingLoadDialog.open"
+      :save="endingLoadDialogSave"
+      :has-active-session="endingLoadHasActive"
+      :busy="endingLoadBusy"
+      :error="endingLoadError"
+      @confirm="confirmEndingLoad"
+      @cancel="closeEndingLoadDialog"
     />
   </div>
 </template>
@@ -1517,6 +1834,61 @@ onUnmounted(() => {
   }
 }
 
+/* ---------------- 章节推进横幅 ---------------- */
+.chapter-banner {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  z-index: 11;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-width: min(78%, 380px);
+  padding: 10px 24px 11px;
+  border-radius: 16px;
+  text-align: center;
+  background: linear-gradient(160deg, rgba(38, 30, 68, 0.94), rgba(18, 14, 36, 0.94));
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+  box-shadow:
+    0 18px 42px -18px rgba(0, 0, 0, 0.8),
+    0 0 26px -12px rgba(var(--accent-rgb), 0.7);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: none;
+}
+
+.chapter-banner__eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  color: var(--accent-strong);
+  text-transform: uppercase;
+}
+
+.chapter-banner__title {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.4;
+  color: #fbf6ff;
+  overflow-wrap: anywhere;
+}
+
+.chapter-banner-enter-active,
+.chapter-banner-leave-active {
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s var(--ease-out);
+}
+
+.chapter-banner-enter-from,
+.chapter-banner-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-10px);
+}
+
 /* ---------------- 响应式 ---------------- */
 @media (max-width: 1180px) {
   .chat-page__inner {
@@ -1650,6 +2022,24 @@ onUnmounted(() => {
 
   .fail__retry {
     margin-left: 26px;
+  }
+}
+
+@media (max-width: 960px) {
+  .chapter-banner {
+    top: 54px;
+    padding: 8px 18px 9px;
+  }
+
+  .chapter-banner__title {
+    font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chapter-banner-enter-active,
+  .chapter-banner-leave-active {
+    transition: none;
   }
 }
 </style>

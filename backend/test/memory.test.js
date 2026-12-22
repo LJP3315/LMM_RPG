@@ -80,6 +80,15 @@ function isExtractionRequest(messages) {
   );
 }
 
+function isStoryJudgeRequest(messages) {
+  return (
+    Array.isArray(messages) &&
+    messages[0]?.role === 'system' &&
+    typeof messages[0].content === 'string' &&
+    messages[0].content.includes('剧情判定器')
+  );
+}
+
 function sanitizeOptions(options = {}) {
   return {
     model: options.model,
@@ -129,6 +138,7 @@ function createFakeLlm({
         }
         return JSON.stringify({ facts: [], summary: '' });
       }
+      if (isStoryJudgeRequest(messages)) return JSON.stringify({ events: [] });
       chatCalls.push(structuredClone(messages));
       if (typeof reply === 'function') return reply(messages, chatCalls.length);
       return reply;

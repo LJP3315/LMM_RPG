@@ -81,6 +81,44 @@ export const LIMITS = Object.freeze({
   // ---- 剧情 ----
   /** 注入 prompt 的剧情段总预算（字符） */
   STORY_PROMPT_BUDGET: 600,
+  /** 每轮最多提交给判定器的候选事件数 */
+  STORY_MAX_CANDIDATES: 3,
+  /** 剧情判定器单次调用超时（毫秒） */
+  STORY_JUDGE_TIMEOUT_MS: 3000,
+  /** 判定器判为触发的置信度阈值 */
+  STORY_JUDGE_MIN_CONFIDENCE: 0.65,
+  /** 提交给判定器的最近消息条数 */
+  STORY_JUDGE_RECENT_MESSAGES: 6,
+  /** 判定器请求的 max_tokens */
+  STORY_JUDGE_MAX_TOKENS: 400,
+  /** 判定器请求的 temperature */
+  STORY_JUDGE_TEMPERATURE: 0,
+  /** 单轮效果队列最多执行步数 */
+  MAX_STORY_EFFECT_QUEUE: 20,
+  /** 单个事件/任务完成最多包含的 effect 数 */
+  MAX_STORY_EFFECTS: 10,
+  /** 剧情 flag 键名最大长度 */
+  MAX_STORY_FLAG_KEY_LENGTH: 40,
+  /** 剧情 flag 字符串值最大长度 */
+  MAX_STORY_FLAG_STRING_LENGTH: 32,
+  /** 剧情注记 TTL 最大回合数 */
+  MAX_STORY_NOTE_TTL_TURNS: 50,
+  /** 事件/任务/结局标题最大长度 */
+  MAX_STORY_TITLE_LENGTH: 20,
+  /** 事件/任务完成旁白最大长度 */
+  MAX_STORY_NARRATION_LENGTH: 200,
+  /** 结局后日谈文本最大长度 */
+  MAX_STORY_EPILOGUE_LENGTH: 600,
+  /** 结局 afterstoryPrompt 最大长度 */
+  MAX_STORY_AFTERSTORY_PROMPT_LENGTH: 300,
+  /** 任务描述最大长度 */
+  MAX_STORY_DESCRIPTION_LENGTH: 100,
+  /** 判定意图 judgeIntent 最大长度 */
+  MAX_STORY_JUDGE_INTENT_LENGTH: 200,
+  /** 单次好感度变化绝对值上限 */
+  MAX_STORY_AFFINITY_DELTA: 20,
+  /** 结局触发前记忆 flush 的超时（毫秒） */
+  STORY_ARCHIVE_FLUSH_TIMEOUT_MS: 2000,
   /** 会话内剧情 flags 最大键数 */
   MAX_STORY_FLAGS: 100,
   /** 运行时剧情日志最多保留条数 */

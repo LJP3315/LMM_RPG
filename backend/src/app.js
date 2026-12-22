@@ -23,6 +23,8 @@ import { createMigrationService } from './services/migrationService.js';
 import { createSessionBusyTracker } from './services/busyTracker.js';
 import { createSaveService } from './services/saveService.js';
 import { createSaveExportService } from './services/saveExportService.js';
+import { createStoryEngine } from './services/storyEngine.js';
+import { validateAllStories } from './story/index.js';
 
 /**
  * 组装 Express 应用。
@@ -35,6 +37,9 @@ export function createApp({
   store,
   logger = console,
 } = {}) {
+  // 启动时校验全部剧情配置，配置非法直接抛出错误阻止服务启动
+  validateAllStories();
+
   const activeLlmClient = llmClient ?? createLlmClient(config);
   const activeChatService =
     chatService ?? createChatService({ llmClient: activeLlmClient, logger });
@@ -80,6 +85,13 @@ export function createApp({
     store: activeStore,
     config,
     logger,
+  });
+  const storyEngine = createStoryEngine({
+    llmClient: activeLlmClient,
+    store: activeStore,
+    config,
+    logger,
+    memoryService,
   });
 
   const app = express();
@@ -182,8 +194,13 @@ export function createApp({
       chatService: activeChatService,
       rateLimiter: chatLimiters,
       sessionService,
+      storyEngine,
       memoryService,
       memoryOptions: memoryService.getPromptOptions(),
+      storyOptions: {
+        enabled: config.storyEnabled !== false,
+        budget: config.storyPromptBudgetChars ?? LIMITS.STORY_PROMPT_BUDGET,
+      },
       busyTracker,
       logger,
       afterstoryEnabled: config.afterstoryEnabled !== false,

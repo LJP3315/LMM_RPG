@@ -43,12 +43,21 @@ function makeConfig(overrides = {}) {
   };
 }
 
+function isStoryJudgeRequest(messages) {
+  return (
+    Array.isArray(messages) &&
+    typeof messages[0]?.content === 'string' &&
+    messages[0].content.includes('剧情判定器')
+  );
+}
+
 function createFakeLlm(handler = () => '（轻轻点了点头）嗯，我在听。') {
   const calls = [];
   return {
     calls,
     isConfigured: () => true,
     async generateReply(messages) {
+      if (isStoryJudgeRequest(messages)) return JSON.stringify({ events: [] });
       calls.push(structuredClone(messages));
       return handler(messages, calls.length);
     },

@@ -2,9 +2,9 @@
 
 一款 AI 驱动的 RPG 视觉小说 Web 应用。你可以在三位性格截然不同的同行者之间自由切换——温柔细腻的 **林知夏**、理性别扭的 **白夜**、热烈真诚的 **夏目**——和他们聊同一件事，会得到从思考方式、情绪态度到表达习惯都完全不同的回应。
 
-每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、长期记忆系统、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
+每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、长期记忆系统、剧情引擎、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
 
-> **开发进度**：Phase 0（会话底座）、Phase 1（存档系统）与 Phase 2（长期记忆）已实现；剧情引擎（Phase 3）与后日谈（Phase 3.5）目前只完成了数据结构、Prompt 渲染、存储与接口预留，具体设计见 `docs/` 目录，实现备注与差异见各设计文档末尾。
+> **开发进度**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）与 Phase 3（剧情引擎）已实现；后日谈（Phase 3.5）目前只完成了数据结构、Prompt 渲染、存储与接口预留（6 个结局的 `afterstoryPrompt` 已在 Phase 3 补齐），具体设计见 `docs/` 目录，实现备注与差异见各设计文档末尾。
 
 ---
 
@@ -39,7 +39,7 @@
   - 只读会话：已归档（`archived`）或已结束（`ended`）的会话在对话页显示只读提示条，不再允许发送消息，并提供「故事档案」「开始新故事」入口；
   - 窄屏（≤ 720px）自动切换为角色横幅在上、对话在下的布局。
 - **真实模型对话**：前端只把角色 ID、消息与会话标识发给自己的后端，由后端加载该角色的 System Prompt、组装记忆 / 剧情段落并清洗历史后调用模型；API Key 仅存在于后端环境变量。
-- **服务端会话（Phase 0）**：每位同行者同时只有一段进行中的会话（`active`），对话记录、开场问候、统计、长期记忆（Phase 2）与（预置的）剧情状态保存在后端 `DATA_DIR` 中；刷新页面或更换浏览器标签页后从服务端恢复；「新对话」会把旧会话归档（`archived`）并创建新会话，历史会话可在故事档案中回看或继续。
+- **服务端会话（Phase 0）**：每位同行者同时只有一段进行中的会话（`active`），对话记录、开场问候、统计、长期记忆（Phase 2）与剧情状态保存在后端 `DATA_DIR` 中；刷新页面或更换浏览器标签页后从服务端恢复；「新对话」会把旧会话归档（`archived`）并创建新会话，历史会话可在故事档案中回看或继续。
 - **玩家标识**：浏览器首次访问时生成 UUID v4 作为 `X-Player-Id`，保存在 `localStorage["echoes.playerId.v1"]`，所有会话 / 存档 / 迁移请求都会携带它；后端按该标识隔离数据目录。它只是本机数据隔离标识，**不是登录凭据**。本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。
 - **存档与读档（Phase 1）**：
   - 手动存档：在对话页点击「存档」，填写名称（≤ 40 字）与可选备注（≤ 200 字），快照包含全部消息、记忆、剧情进度与统计；每位玩家最多 20 份手动存档；
@@ -52,8 +52,15 @@
   - 去重与冲突：同分类同键的事实自动去重，新说法覆盖旧说法（旧事实标记为 `superseded`），超过上限时按分类权重与置信度淘汰低优先级事实；敏感信息（身份证号、银行卡号、密码、住址等）不会被写入记忆；
   - 记忆面板「TA 记得的你」：对话页侧栏打开，可查看当前角色记住的摘要与事实（按分类分组，显示更新时间）、忘记单条、清空全部记忆，以及手动点击「让 TA 回想一下」立即抽取（每会话每分钟最多 3 次）；已结束或已归档的会话只能查看 / 忘记 / 清空，不能手动抽取；
   - 记忆只影响角色回复，不影响对话记录与剧情进度；记忆随存档快照保存与恢复，随 `DELETE /api/player` 一并删除，玩家之间、角色之间完全隔离；服务端日志不记录记忆内容与对话正文。
+- **剧情引擎（Phase 3）**：
+  - 每位角色拥有独立的章节、任务、事件与结局配置（`backend/src/story/`）：事件支持 `auto`（条件满足即触发）、`keyword`（玩家消息包含关键词）与 `semantic`（由判定模型根据对话与触发意图判断，调用失败时回退关键词匹配）；条件支持好感、flag、回合数、任务与事件触发记录等；
+  - 每次角色回复保存后同步判定一次剧情（不增加首字延迟），可能触发事件旁白、任务开始 / 完成、章节推进、好感变化（0–100）与临时注记；触发结果以剧情卡片合并进对话时间线，并可在剧情侧栏查看当前章节、好感、任务与日志；
+  - 满足结局条件时触发结局（每个角色 2 个结局，至少 1 个不依赖模型判定），会话进入 `ended` 只读状态并弹出结局画面（标题、结局回响、最终好感与完成任务数），提供「后日谈」「回顾这段故事」「读取存档」「新故事」入口；触发结局前会先等待长期记忆 flush（最多 2 秒）；
+  - 剧情状态随会话保存，并随存档快照保存与恢复；已结束会话继续发送消息返回 `409 SESSION_ENDED`；
+  - 关闭 `STORY_ENABLED=false` 后不注入剧情段落与规则、不调用判定，聊天行为与未接入剧情时一致；
+  - 服务端日志只记录判定失败分类与角色 / 会话 ID，不记录对话正文、结局条件或效果；判定 Prompt 只包含候选 ID、标题与触发意图，不包含结局条件或效果。
 - **故事档案页（`/archive`）**：按角色筛选，分组展示手动存档、自动备份与历史会话；支持回顾（打开只读回顾页）、读档、导出单份存档、导出全部手动存档、导入存档与删除；空状态与加载失败均有对应提示与重试。
-- **回顾页（`/archive/sessions/:id`、`/archive/saves/:id`）**：分页加载历史消息（每页 50 条，向上滚动或点击加载更早的消息），展示存档备注与「那时 TA 记得的你」记忆列表；侧栏显示章节、好感度（Phase 1 恒为 0）、当前任务、已完成任务、结局与剧情事件记录（Phase 3 接入后填充）；会话回顾页可对进行中的会话点击「继续」，存档回顾页可直接读档、另存为存档或删除。
+- **回顾页（`/archive/sessions/:id`、`/archive/saves/:id`）**：分页加载历史消息（每页 50 条，向上滚动或点击加载更早的消息），展示存档备注与「那时 TA 记得的你」记忆列表；侧栏显示章节、好感度、当前任务、已完成任务、结局与剧情事件记录，剧情卡片同步合并进消息时间线；会话回顾页可对进行中的会话点击「继续」，存档回顾页可直接读档、另存为存档或删除。
 - **导出与导入**：单份存档导出为 `echoes.save` 格式、全部手动存档导出为 `echoes.saves` 格式（JSON 文件，`formatVersion: 1`，文件名形如 `echoes-save-zhixia-20261221-213000.json` / `echoes-saves-20261221-213000.json`）；导入前在本地预检并弹出预览（显示存档数量与名称），确认后作为新的手动存档保存，所有 ID 重新生成，不影响现有存档；导入文件上限 2 MB、单次最多 20 份。
 - **旧版本地对话迁移**：首次连接服务端时，若服务端尚未记录迁移且浏览器中仍保留旧版 `localStorage["echoes.conversations.v1"]` 对话，会自动调用一次 `POST /api/migrate/local`，把每个角色的旧对话导入为 `local-import` 来源的会话；迁移失败时回退本地模式并保留旧数据，稍后重试。
 - **本地模式降级**：后端不可用（未启动或版本过旧）时，前端自动回退到 `localStorage` 本地模式并提示「当前为本地模式，剧情与云端存档不可用」；本地模式下对话仍可使用，但存档、故事档案、长期记忆面板与迁移不可用。
@@ -165,7 +172,23 @@ npm run dev
 | `MEMORY_MODEL_NAME` | 空（回退 `MODEL_NAME`） | 抽取记忆使用的模型名称，可配置更便宜的小模型。 |
 | `MEMORY_TEMPERATURE` | `0` | 抽取记忆时的采样温度，范围 0–2。 |
 
-> 布尔变量（`AFTERSTORY_ENABLED`、`MEMORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。手动抽取记忆的限流（每会话每分钟 3 次）使用内置默认值，不通过环境变量配置。
+### 剧情引擎（Phase 3）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `STORY_ENABLED` | `true` | 剧情功能总开关。关闭后不注入剧情段落与规则、不调用判定、不产生事件 / 日志 / 结局。 |
+| `STORY_MAX_CANDIDATES` | `3` | 每轮最多送入判定的候选事件数（按优先级排序后截取），范围 1–10。 |
+| `STORY_JUDGE_TIMEOUT_MS` | `3000` | 单次剧情判定调用超时（毫秒），范围 500–30000。 |
+| `STORY_JUDGE_MIN_CONFIDENCE` | `0.65` | semantic 事件 / 结局判定生效的最低置信度，范围 0–1。 |
+| `STORY_JUDGE_RECENT_MESSAGES` | `6` | 判定时附带最近对话条数，范围 2–50。 |
+| `STORY_JUDGE_MAX_TOKENS` | `400` | 判定调用最大输出 token 数，范围 50–2000。 |
+| `STORY_JUDGE_TEMPERATURE` | `0` | 判定调用采样温度，范围 0–2。 |
+| `STORY_MODEL_NAME` | 空（回退 `MODEL_NAME`） | 剧情判定使用的模型名称。 |
+| `STORY_NOTES_MAX` | `8` | 单会话保留的剧情注记上限，范围 1–50。 |
+| `STORY_LOG_MAX` | `50` | 单会话保留的剧情日志上限，范围 1–500。 |
+| `STORY_PROMPT_BUDGET_CHARS` | `600` | 注入 System Prompt 的 `【当前剧情】` 段字符预算，范围 100–5000。 |
+
+> 布尔变量（`AFTERSTORY_ENABLED`、`MEMORY_ENABLED`、`STORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。手动抽取记忆的限流（每会话每分钟 3 次）使用内置默认值，不通过环境变量配置。
 
 前端可选环境变量（一般无需设置，均在 `frontend/` 下使用）：
 
@@ -259,9 +282,15 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   │   ├── natsume.js       # 夏目
 │   │   │   └── index.js         # 角色注册表、查询与公开档案过滤
 │   │   ├── story/
-│   │   │   └── metadata.js      # 章节 / 任务 / 结局静态元数据与好感区间（Phase 3 预置）
+│   │   │   ├── schema.js        # 剧情配置校验、条件求值、效果执行、日志与注记
+│   │   │   ├── index.js         # 剧情配置注册表与启动校验
+│   │   │   ├── zhixia.js        # 林知夏剧情配置（章节 / 任务 / 事件 / 结局）
+│   │   │   ├── baiye.js         # 白夜剧情配置
+│   │   │   ├── natsume.js       # 夏目剧情配置
+│   │   │   └── metadata.js      # 章节 / 任务 / 结局静态元数据、好感区间与 afterstoryPrompt
 │   │   ├── prompts/
-│   │   │   └── memoryExtraction.js # 记忆抽取 Prompt、消息构造与输出解析
+│   │   │   ├── memoryExtraction.js # 记忆抽取 Prompt、消息构造与输出解析
+│   │   │   └── storyJudge.js    # 剧情判定 Prompt、消息构造与输出解析
 │   │   ├── storage/
 │   │   │   └── playerStore.js   # 玩家数据存储：JSON 文件实现（file）与内存实现（memory）
 │   │   ├── services/
@@ -275,6 +304,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   │   ├── busyTracker.js   # 会话「生成中」占用标记
 │   │   │   ├── memoryRules.js   # 记忆分类权重、敏感信息规则、清洗与截断工具
 │   │   │   ├── memoryService.js # 记忆触发、抽取、校验合并、淘汰、注入选项、查询 / 忘记 / 清空
+│   │   │   ├── storyEngine.js   # 剧情判定编排：候选收集、事件 / 任务 / 章节 / 结局与记忆 flush
 │   │   │   ├── saveService.js   # 手动存档、读档（分支 / 覆盖 + 自动备份）、重命名、删除
 │   │   │   └── saveExportService.js # 存档导出 / 导入与严格校验
 │   │   ├── validation/
@@ -304,7 +334,10 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │       ├── sessionFlow.test.js  # 会话生命周期、消息分页、迁移、聊天落盘
 │       ├── saveSystem.test.js   # 存档创建、读档分支 / 覆盖、自动备份、并发占用
 │       ├── saveExport.test.js   # 导出 / 导入校验与回滚
-│       └── memory.test.js       # 记忆抽取、校验合并、注入、API、限流、自动抽取与归档 flush
+│       ├── memory.test.js       # 记忆抽取、校验合并、注入、API、限流、自动抽取与归档 flush
+│       ├── storySchema.test.js  # 剧情配置校验、条件求值、效果执行、日志与注记
+│       ├── storyJudge.test.js   # 剧情判定 Prompt、输出解析与失败回退
+│       └── storyFlow.test.js    # 剧情完整流程、结局、记忆 flush、SSE 顺序与读档回滚
 └── frontend/
     ├── index.html
     ├── package.json
@@ -320,7 +353,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         ├── config/
         │   ├── constants.js     # 前端常量（长度上限、存储键等）
         │   ├── characterThemes.js # 每位角色的主题色变量
-        │   └── story.js         # 章节 / 任务 / 结局标题、好感区间、会话状态与记忆分类文案
+        │   └── story.js         # 章节 / 任务 / 结局标题、好感区间、剧情卡片与效果文案、会话状态与记忆分类文案
         ├── api/
         │   ├── http.js          # Axios 实例、X-Player-Id 注入与统一错误映射
         │   ├── characters.js    # 获取角色列表
@@ -334,6 +367,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         ├── stores/
         │   ├── characters.js    # 角色列表状态
         │   ├── chat.js          # 按角色隔离的对话、服务端会话同步、流式、重试、本地降级与缓存
+        │   ├── story.js         # 剧情状态、剧情卡片、结局与日志（按会话缓存，接收 done / SSE 更新）
         │   ├── archive.js       # 故事档案（会话 / 存档列表、读档、导入导出、删除）
         │   └── toast.js         # 全局轻提示
         ├── utils/
@@ -367,6 +401,10 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── LoadSaveDialog.vue   # 读档方式选择弹窗（开新分支 / 覆盖当前进度）
         │   ├── RenameSaveDialog.vue # 重命名存档弹窗
         │   ├── MemoryPanel.vue      # 记忆面板「TA 记得的你」（查看 / 忘记 / 清空 / 手动抽取）
+        │   ├── StoryCard.vue        # 对话时间线中的剧情卡片 / 旁白
+        │   ├── StoryPanel.vue       # 对话页剧情侧栏（章节、好感、任务、日志）
+        │   ├── EndingOverlay.vue    # 结局画面（结局回响、统计与后日谈 / 回顾 / 读档 / 新故事入口）
+        │   ├── SavePickerDialog.vue # 结局画面读档弹窗（按角色列出存档）
         │   └── ImportPreviewDialog.vue # 导入存档预览弹窗
         └── views/
             ├── CharacterSelectView.vue  # 角色选择页
@@ -383,7 +421,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 `id`、`name`、`age`、`identity`、`avatar`（立绘）、`chatAvatar`（对话圆形头像）、`description`、`personality`（性格标签数组）、`quote`、`greeting`（开场白）、`starters`（话题引导）、`systemPrompt`。
 
-`systemPrompt` 由 `common.js` 中的**通用规则**与各角色文件中的**独立人设 Prompt** 组合而成（`composeSystemPrompt`）。会话模式下，后端还会在 System Prompt 之后追加长期记忆段落（Phase 2 起，开启且已有高置信度记忆时）、（预置的）剧情段落与输出规则，见 `backend/src/services/promptBuilder.js`；当前剧情段落仍为空，未开启记忆或尚无记忆时实际发送给模型的内容与之前保持一致。
+`systemPrompt` 由 `common.js` 中的**通用规则**与各角色文件中的**独立人设 Prompt** 组合而成（`composeSystemPrompt`）。会话模式下，后端还会在 System Prompt 之后追加长期记忆段落（Phase 2 起，开启且已有高置信度记忆时）、`【当前剧情】` 段落（Phase 3 起，含章节 / 关系 / 当前任务 / 最近发生的事 / 已完成任务，按预算截断）与剧情 / 输出规则，见 `backend/src/services/promptBuilder.js`；未开启记忆或尚无记忆时只省略记忆段，`STORY_ENABLED=false` 时省略剧情段与 `STORY_RULES`。
 
 | 角色 | id | 年龄 / 身份 | 性格关键词 | 文件 |
 | --- | --- | --- | --- | --- |
@@ -402,9 +440,9 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 **公开档案与私有配置**：`GET /api/characters` 只返回除 `systemPrompt` 以外的公开字段；`greeting` 作为每个新会话的第一条 `kind: 'greeting'` 消息保存在会话中，**不会**被当作历史发送给模型。
 
-**剧情静态元数据**：`backend/src/story/metadata.js` 为三位角色预置了各 2 个章节、1 个任务、2 个结局的标题与简介，以及好感度区间（0–19 陌生、20–39 有些熟悉、40–59 亲近、60–79 信任、80–100 很重要的人）。Phase 1 只用于 `GET /api/sessions/:sessionId/story`、会话装饰字段与回顾页展示，不会改变会话状态；前端对应的标题文案在 `frontend/src/config/story.js`。
+**剧情配置与元数据**：`backend/src/story/metadata.js` 提供章节、任务、结局的展示元数据（标题、简介、`epilogue` 与 `afterstoryPrompt`）及好感区间（0–19 陌生、20–39 有些熟悉、40–59 亲近、60–79 信任、80–100 很重要的人）；`backend/src/story/{zhixia,baiye,natsume}.js` 是各角色真正的剧情配置（章节顺序、任务、事件触发条件与效果、结局条件），启动时由 `story/index.js` 统一校验（ID 全局唯一、结局至少 2 个且至少 1 个 auto、必填 `afterstoryPrompt` 等），校验失败后端拒绝启动。前端展示用的标题文案在 `frontend/src/config/story.js`，需与后端 ID 保持一致。
 
-修改人设只需编辑对应角色文件中的 `*_PROMPT` 常量；新增角色时在 `characters/` 下新建配置文件并在 `index.js` 中注册，同时在前端 `config/characterThemes.js` 中补充主题色、在 `config/story.js` 与 `backend/src/story/metadata.js` 中补充剧情元数据即可。
+修改人设只需编辑对应角色文件中的 `*_PROMPT` 常量；新增角色时在 `characters/` 下新建配置文件并在 `index.js` 中注册，同时在前端 `config/characterThemes.js` 中补充主题色、在 `config/story.js`、`backend/src/story/metadata.js` 与 `backend/src/story/<id>.js` 中补充剧情配置与元数据，并在 `story/index.js` 注册即可。
 
 ---
 
@@ -494,7 +532,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
       "updatedAt": "…",
       "messageCount": 3,
       "preview": "……",
-      "chapterId": "zhixia.ch1",
+      "chapterId": "zhixia-ch1",
       "endingId": null
     }
   ],
@@ -507,7 +545,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
       "kind": "manual",
       "createdAt": "…",
       "messageCount": 3,
-      "chapterId": "zhixia.ch1",
+      "chapterId": "zhixia-ch1",
       "endingId": null,
       "preview": "……"
     }
@@ -518,7 +556,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 #### `DELETE /api/player`
 
-物理删除当前玩家的全部数据（所有会话、存档、自动备份与后日后谈临时文件）。
+物理删除当前玩家的全部数据（所有会话、存档、自动备份与后日谈临时文件）。
 
 ```json
 { "confirm": "DELETE" }
@@ -554,19 +592,19 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
     }
   ],
   "memory": { "version": 1, "facts": [], "summary": "", "lastExtractedMessageId": null, "lastExtractedAt": null, "turnsSinceExtraction": 0, "consecutiveFailures": 0 },
-  "story": { "version": 1, "chapterId": "zhixia.ch1", "affinity": 0, "flags": {}, "activeQuestId": null, "completedQuestIds": [], "triggeredEventIds": [], "endingId": null, "userTurnsInChapter": 0, "totalUserTurns": 0, "notes": [], "log": [] },
+  "story": { "version": 1, "chapterId": "zhixia-ch1", "affinity": 0, "flags": {}, "activeQuestId": null, "completedQuestIds": [], "triggeredEventIds": [], "endingId": null, "userTurnsInChapter": 0, "totalUserTurns": 0, "notes": [], "log": [] },
   "stats": { "userTurns": 0, "assistantTurns": 0, "totalChars": 0 },
   "character": { "id": "zhixia", "name": "林知夏", "…": "…" },
-  "currentChapter": { "id": "zhixia.ch1", "title": "……", "summary": "……" },
+  "currentChapter": { "id": "zhixia-ch1", "title": "……", "summary": "……" },
   "activeQuest": null,
   "ending": null
 }
 ```
 
-- `status`：`active` 进行中（可继续对话）；`ended` 已结束（结局后只读，Phase 3 实现）；`archived` 已归档（只读，被新会话 / 读档分支 / 手动归档后进入该状态）。
+- `status`：`active` 进行中（可继续对话）；`ended` 已结束（触发结局后只读）；`archived` 已归档（只读，被新会话 / 读档分支 / 手动归档后进入该状态）。
 - `source`：`new`（新建）、`save-load`（读档分支创建）、`local-import`（旧版本地对话迁移）。
 - `messages[].kind`：`greeting`（开场问候，不计入统计、不发送给模型）或 `normal`；被「停止」的助手消息带 `interrupted: true`；用户消息带 `clientMessageId`（用于幂等重试）。
-- `memory` 由长期记忆服务（Phase 2）维护，结构见「[长期记忆](#长期记忆)」；`story` 为 Phase 3 预置结构，Phase 3 之前保持默认值；`currentChapter`、`activeQuest`、`ending` 由 `story` 中的 ID 映射为静态元数据。
+- `memory` 由长期记忆服务（Phase 2）维护，结构见「[长期记忆](#长期记忆)」；`story` 由剧情引擎维护（章节、好感、flag、任务、已触发事件、注记、日志与结局）；`currentChapter`、`activeQuest`、`ending` 由 `story` 中的 ID 映射为元数据（`ending` 仅含 `id`、`title`、`epilogue`，不含 `afterstoryPrompt`）。
 
 #### `POST /api/sessions`
 
@@ -598,7 +636,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
       "updatedAt": "…",
       "messageCount": 3,
       "preview": "……",
-      "chapterId": "zhixia.ch1",
+      "chapterId": "zhixia-ch1",
       "endingId": null,
       "source": "new",
       "chapterTitle": "……"
@@ -628,12 +666,12 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 #### `GET /api/sessions/:sessionId/story`
 
-返回会话的剧情状态与静态元数据（Phase 3 会在此接口上填充真实数值）。
+返回会话的剧情状态、元数据与最近日志（由剧情引擎维护）。
 
 ```json
 {
   "state": {
-    "chapterId": "zhixia.ch1",
+    "chapterId": "zhixia-ch1",
     "affinity": 0,
     "affinityBand": "陌生",
     "activeQuestId": null,
@@ -641,7 +679,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
     "endingId": null,
     "totalUserTurns": 0
   },
-  "chapter": { "id": "zhixia.ch1", "title": "……", "summary": "……" },
+  "chapter": { "id": "zhixia-ch1", "title": "……", "summary": "……" },
   "quest": null,
   "completedQuests": [],
   "ending": null,
@@ -651,7 +689,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 - `chapter` / `quest` / `ending` 在 ID 为空或未知时为 `null`；
 - `completedQuests` 为 `[{ id, title }]`，未知任务标题为「未知任务」；
-- `log` 最多返回最近 50 条剧情事件（Phase 1 恒为空数组）。
+- `log` 最多返回最近 50 条剧情日志（事件、任务开始 / 完成、章节推进、结局等），每条含 `id`、`at`、`messageId`、`type`、`refId`、`title`、`text`、`effects`。
 
 #### `PATCH /api/sessions/:sessionId`
 
@@ -759,7 +797,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
   "kind": "manual",
   "createdAt": "…",
   "messageCount": 5,
-  "chapterId": "zhixia.ch1",
+  "chapterId": "zhixia-ch1",
   "endingId": null,
   "preview": "……"
 }
@@ -952,7 +990,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
   "userMessageId": "msg_…",
   "assistantMessageId": "msg_…",
   "state": {
-    "chapterId": "zhixia.ch1",
+    "chapterId": "zhixia-ch1",
     "chapterTitle": "……",
     "affinity": 0,
     "affinityBand": "陌生",
@@ -965,7 +1003,8 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 ```
 
 - 流式模式下 `done` 事件的 `data` 为上述字段去掉 `success`（保留 `reply`、`sessionId`、`userMessageId`、`assistantMessageId`、`state`、`story`）；
-- `story` 为本次回复触发的剧情事件列表，Phase 1 恒为空数组 `[]`（Phase 3 接入）；
+- `story` 为本次回复触发的剧情事件列表（无事件时为 `[]`），每项为 `{ id, type, refId, title, text, effects }`，不包含内部 `messageId` 与时间戳；`state` 为判定后的最新剧情状态（如触发结局则 `endingId` 非空）；
+- 会话进入 `ended` 后再次发送消息返回 `409 SESSION_ENDED`；同一 `clientMessageId` 的幂等重放仍返回原回复（`story` 为 `[]`）；
 - `sessionId` 以 `aft_` 开头时（后日谈预留）：`AFTERSTORY_ENABLED=false` 返回 `404 AFTERSTORY_DISABLED`，否则返回 `404 AFTERSTORY_NOT_FOUND`（Phase 3.5 实现）。
 
 #### 旧版无状态模式
@@ -1004,10 +1043,12 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 事件 | data 结构 | 说明 |
 | --- | --- | --- |
 | `delta` | `{ "text": "..." }` | 模型新产出的增量文本，前端按顺序追加显示 |
+| `story` | `{ "events": [ { "id", "type", "refId", "title", "text", "effects" } ] }` | 本轮触发的剧情事件，在 `delta` 之后、`done` 之前发送；仅当有事件时发送 |
 | `done` | 旧版：`{ "reply": "..." }`；会话模式：`{ "reply", "sessionId", "userMessageId", "assistantMessageId", "state", "story" }` | 生成完成（或幂等重试复用已有回复），`reply` 为去除首尾空白后的完整回复 |
 | `error` | `{ "success": false, "error": { "code", "message", "retryable" } }` | 生成中途失败或回复为空（`EMPTY_REPLY` / `INTERNAL_ERROR` 等），已收到的 `delta` 仍然有效 |
 
 - 服务端每 15 秒发送一次 SSE 注释行 `: ping` 作为心跳，防止代理因空闲断开连接；
+- 剧情判定在助手回复写入会话之后同步执行，不增加首段回复的等待时间；若有剧情事件，先发送 `story` 事件，再发送 `done`；
 - 参数校验、限流、会话状态检查与占用检查发生在发送 SSE 响应头之前，因此这类错误仍返回对应的 HTTP 状态码与普通 JSON 错误结构；
 - 客户端断开连接（关闭页面、点击「停止」中止请求）时，后端通过 `res` 的 `close` 事件感知并中止上游模型请求（通过 `AbortSignal` 传给 OpenAI SDK），不会继续消耗模型额度，也不记录失败日志；会话模式下会把已生成的部分回复保存为 `interrupted: true`；
 - 后端为流式响应维护逐分片空闲超时（`MODEL_TIMEOUT_MS`）：上游超过该时间没有新分片时中止上游请求，并发送 `MODEL_TIMEOUT` 的 `error` 事件。
@@ -1068,8 +1109,8 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 
 1. 进入对话页时，前端读取（或生成）`X-Player-Id`，调用 `GET /api/player`，必要时调用一次 `POST /api/migrate/local` 迁移旧版本地对话；随后对每个角色调用 `POST /api/sessions { characterId, reuseActive: true }` 连接当前进行中的会话（不存在则创建）；
 2. 玩家发送消息时，前端为这条消息生成 `clientMessageId`，以 `fetch` 发起 `POST /api/chat`，携带 `X-Player-Id`、`characterId`、`sessionId`、`message`、`clientMessageId` 与 `stream: true`；
-3. 后端校验玩家、请求与会话状态，占用会话，把用户消息幂等写入会话并累加记忆回合计数，读取角色 `systemPrompt`、长期记忆段（开启且已有记忆时）与（预置的）剧情段落、从会话中截取历史窗口，组装 `[system, ...history, user]` 并以 `stream: true` 调用模型；
-4. 后端把模型推送的增量以 SSE `delta` 事件逐段转发给前端，前端实时追加到对话气泡中；生成结束后后端写入助手消息并发送带消息 ID 与状态快照的 `done` 事件；随后在后台按需触发长期记忆抽取（每 4 个用户回合一次，不阻塞回复）；
+3. 后端校验玩家、请求与会话状态，占用会话，把用户消息幂等写入会话并累加记忆回合计数与剧情回合计数，读取角色 `systemPrompt`、长期记忆段（开启且已有记忆时）与 `【当前剧情】` 段落（开启时）、从会话中截取历史窗口，组装 `[system, ...history, user]` 并以 `stream: true` 调用模型；
+4. 后端把模型推送的增量以 SSE `delta` 事件逐段转发给前端，前端实时追加到对话气泡中；生成结束后后端写入助手消息，随后同步执行剧情判定（有事件时先发送 `story` 事件），再发送带消息 ID、最新 `state` 与本轮 `story` 事件的 `done` 事件；若触发结局，等待记忆 flush（最多 2 秒）后把会话置为 `ended` 并跳过本轮记忆抽取，否则在后台按需触发长期记忆抽取（每 4 个用户回合一次，不阻塞回复）；
 5. 前端把完整回复落地为该角色的消息；若回复返回时玩家已切换到其他角色，回复仍会正确归属到发起请求的角色；
 6. 玩家点击「停止」或断开连接时，前端中止请求并保留已生成的部分回复（标记为「已停止」）；后端同步取消上游模型请求，并把已生成的部分回复保存到会话；
 7. 发送失败后点击「重试」时，前端复用同一个 `clientMessageId` 重新请求，不会在会话中产生重复的用户消息。
@@ -1107,6 +1148,14 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 - 玩家可在「TA 记得的你」面板中查看、忘记单条或清空全部记忆；`DELETE /api/player` 会连同会话、存档与记忆一并删除；
 - 敏感信息（身份证号、银行卡号、密码 / 验证码、住址等）在抽取与导入时都会被丢弃，不会写入记忆；
 - 本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。
+
+**剧情引擎安全边界**
+
+- 剧情配置是服务端代码（`backend/src/story/*.js`），不是可上传的 JSON，也没有任何 API 能直接修改剧情状态；所有效果只能来自服务端配置；
+- 模型在剧情判定中只返回候选 ID 与置信度，不返回任何效果；判定 Prompt 只包含候选 ID、标题、`judgeIntent` 与最近对话，不包含结局条件、效果或 `afterstoryPrompt`；
+- 判定输出严格解析（未知 ID 忽略、`triggered` 必须为 `true`、置信度夹取到 0–1），解析失败或调用失败不打断对话，事件按配置回退到关键词匹配；判定失败的日志只记录错误分类、角色 ID 与会话 ID，不记录对话正文；
+- `GET /api/sessions/:sessionId/story` 与聊天响应中的 `done.state` 只包含公开剧情状态；`ending` 只返回 `id`、`title`、`epilogue`，不返回 `afterstoryPrompt`；
+- 剧情日志与注记文本在写入前经过单行清洗与长度截断；导入存档时剧情字段同样经过严格校验。
 
 **导入文件不可信**
 
@@ -1168,6 +1217,15 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 自动抽取频率 | 每 4 个用户回合一次（`MEMORY_EXTRACT_EVERY_TURNS`），最多读取最近 8 条消息 |
 | 手动抽取限流 | 每会话每分钟 3 次 |
 | 单次记忆抽取超时 / 归档前 flush 等待 | 8000ms / 2000ms |
+| 单会话剧情注记上限 | 8 条（`STORY_NOTES_MAX`，单条 120 字，TTL 1–50 回合） |
+| 单会话剧情日志上限 | 50 条（`STORY_LOG_MAX`） |
+| 注入 Prompt 的剧情段预算 | 600 字（`STORY_PROMPT_BUDGET_CHARS`） |
+| 每轮判定候选事件数上限 | 3 个（`STORY_MAX_CANDIDATES`） |
+| 剧情判定超时 / 最低置信度 / 最近对话条数 | 3000ms / 0.65 / 6 条（`STORY_JUDGE_*`） |
+| 单次好感变化上限 | ±20（夹取到 0–100） |
+| 单会话 flag 数量 / 键长 / 值长 | 100 个 / 40 字 / 32 字 |
+| 单次效果队列步数上限 | 20 步（含嵌套效果） |
+| 单条日志附带效果摘要上限 | 20 条 |
 
 ---
 
@@ -1210,7 +1268,7 @@ backend/data/
 **会话状态与读档语义**
 
 - 每个角色同一时间最多一个 `active` 会话；「新对话」「清空记录」会归档当前会话并新建；读档 `branch` 会归档当前会话并用快照创建新会话；读档 `overwrite` 会原地覆盖当前会话（覆盖前如有真实对话会先自动备份）；
-- `ended` 状态（故事结局后只读）由 Phase 3 剧情引擎设置，Phase 1 中不会出现；
+- `ended` 状态（触发结局后只读）由剧情引擎设置，之后继续发送消息返回 `409 SESSION_ENDED`；读档分支 / 覆盖会用存档快照恢复当时的剧情状态与 `status`；
 - 手动存档与自动备份互不影响：自动备份最多 3 份，按创建时间淘汰最旧的；「导出全部」只导出手动存档。
 
 ---
@@ -1218,7 +1276,7 @@ backend/data/
 ## 测试
 
 ```bash
-# 根目录：运行全部测试（后端 133 项 + 前端 282 项）
+# 根目录：运行全部测试（后端 175 项 + 前端 315 项）
 npm test
 
 # 只运行后端测试
@@ -1239,8 +1297,11 @@ npm run build
   - `sessionFlow.test.js`：会话创建与复用、归档、标题、数量上限、消息分页、剧情状态读取、旧版本地对话迁移（幂等与跳过规则）、会话模式聊天落盘与幂等重试、中断回复保存与替换、`SESSION_BUSY` / `SESSION_ARCHIVED` / `SESSION_FULL`、`aft_` 预留拦截、`DELETE /api/player` 确认与级联；
   - `saveSystem.test.js`：手动存档创建与上限、重命名 / 删除、读档分支（归档旧会话）与覆盖（自动备份与 3 份淘汰）、快照校验、`SESSION_BUSY`、`AFTERSTORY_READONLY`、跨玩家隔离；
   - `saveExport.test.js`：单份 / 批量导出内容与文件名、导入校验（格式、版本、数量、字段、危险键、敏感信息、超限）、ID 重新生成、导入回滚、2 MB 上限与 JSON 解析错误映射；
-  - `memory.test.js`：抽取输出解析（纯 JSON、代码块、包裹文本与各类错误形状）、抽取消息构造（仅含 active 事实与新增对话、含反注入规则）、抽取窗口选择（游标、问候语、窗口上限）、规则工具（key 规范化、置信度夹取、摘要截断、敏感信息判断）、应用抽取（字段校验与截断、来源过滤、敏感信息整条丢弃、去重与冲突覆盖、update / remove、上限淘汰、摘要更新与截断、不修改入参）、落库失败原子性、归档前 flush 超时静默跳过、记忆段渲染（分类优先级、置信度阈值、预算、开关）与系统提示顺序、GET / 忘记 / 清空 / 跨玩家隔离、手动抽取同步返回与注入下一轮提示、限流（每会话每分钟 3 次）、已结束 / 已归档 409、超时 504、自动抽取不阻塞对话、并发抽取复用同一任务、存档读档携带记忆、每 4 轮自动抽取与失败重试计数、连续 3 次失败降级 warn 且日志不含正文、流式回复后自动抽取、归档前尽力抽取、关闭开关行为。
-- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话、存档与记忆 API 封装（参数、分页、导出文件名解析、记忆查看 / 忘记 / 清空 / 抽取）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、记忆工具（分类分组 / 排序、空态与错误文案、时间格式化）、角色主题与剧情文案配置（含记忆分类顺序）等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包。
+  - `memory.test.js`：抽取输出解析（纯 JSON、代码块、包裹文本与各类错误形状）、抽取消息构造（仅含 active 事实与新增对话、含反注入规则）、抽取窗口选择（游标、问候语、窗口上限）、规则工具（key 规范化、置信度夹取、摘要截断、敏感信息判断）、应用抽取（字段校验与截断、来源过滤、敏感信息整条丢弃、去重与冲突覆盖、update / remove、上限淘汰、摘要更新与截断、不修改入参）、落库失败原子性、归档前 flush 超时静默跳过、记忆段渲染（分类优先级、置信度阈值、预算、开关）与系统提示顺序、GET / 忘记 / 清空 / 跨玩家隔离、手动抽取同步返回与注入下一轮提示、限流（每会话每分钟 3 次）、已结束 / 已归档 409、超时 504、自动抽取不阻塞对话、并发抽取复用同一任务、存档读档携带记忆、每 4 轮自动抽取与失败重试计数、连续 3 次失败降级 warn 且日志不含正文、流式回复后自动抽取、归档前尽力抽取、关闭开关行为；
+  - `storySchema.test.js`：剧情配置校验（结局数量与至少 1 个 auto、`afterstoryPrompt` / `epilogue` 必填、semantic 结局需 `judgeIntent`、auto 结局禁止 `judgeIntent`、flag 危险键与长度、效果参数校验）、条件求值、效果执行（好感夹取、flag 上限、任务开始 / 完成、章节推进、结局、注记 TTL 与淘汰、嵌套效果与队列上限）、日志清洗与截断；
+  - `storyJudge.test.js`：判定 Prompt 只含候选 ID / 标题 / `judgeIntent`，不含结局条件与效果；输出解析（代码块、包裹文本、非法 JSON、未知 ID、置信度夹取、重复 ID、类型错误）；失败回退；
+  - `storyFlow.test.js`：知夏完整流程直至 `rain_clear` 结局（事件 / 任务 / 章节 / 结局 / 记忆 flush）、`unsent_letter` 兜底结局、`409 SESSION_ENDED`、`aft_` 404、SSE `story` 事件顺序、读档回滚、`STORY_ENABLED=false`。
+- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话、存档与记忆 API 封装（参数、分页、导出文件名解析、记忆查看 / 忘记 / 清空 / 抽取）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、记忆工具（分类分组 / 排序、空态与错误文案、时间格式化）、剧情 store（水合、`done.story` 与 SSE 事件、卡片去重与日志上限、结局状态）、剧情展示配置（标题查表、效果文案、剧情卡片合并）、角色主题与剧情文案配置（含记忆分类顺序）等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包。
 
 ---
 
@@ -1331,6 +1392,14 @@ npm run build
 - 如果提示「这段故事已经结束或归档，不能再让 TA 回想」或抽取返回 409，说明当前会话已不是进行中状态：已结束 / 已归档的会话只能查看、忘记或清空记忆；读档后恢复的快照会带回当时的记忆；
 - 想删除某条记忆可点击对应事实的「忘记」，想全部重来可点「清空记忆」（只清空记忆，不影响对话记录）；记忆内容只保存在服务端会话文件中，关闭 `MEMORY_ENABLED=false` 后不再抽取也不再注入。
 
+### 17. 剧情没有推进 / 结局没有触发
+
+- 剧情在每条助手回复写入后由剧情引擎判定，不是由聊天模型自行宣布；若 `STORY_ENABLED=false`，不会注入剧情段落、不会判定，也不会产生任何剧情事件或结局；
+- semantic 事件与结局由判定模型按 `judgeIntent` 判断，默认超时 3000ms、最低置信度 0.65；判定失败或置信度不足时，事件会回退到关键词匹配，semantic 结局不会触发。可适当调大 `STORY_JUDGE_TIMEOUT_MS`、调低 `STORY_JUDGE_MIN_CONFIDENCE`，或通过 `STORY_MODEL_NAME` 换用更稳定的模型；
+- 每位角色至少配置了 1 个 auto 结局，确保条件满足时一定能触发；
+- 会话进入 `ended` 后为只读状态，继续发送消息会返回 `409 SESSION_ENDED`；可点击结局画面的「读取存档」或「新故事」重新开始；
+- 结局画面的「后日谈」按钮在 Phase 3.5 完成前会提示「后日谈暂未开启，敬请期待。」。
+
 ---
 
 ## 自定义与扩展
@@ -1341,9 +1410,12 @@ npm run build
 - 单个角色：`backend/src/characters/zhixia.js`、`baiye.js`、`natsume.js`
 - 修改后重启后端（开发模式下 `--watch` 会自动重启）即可生效；前端角色选择页与对话页展示的姓名、年龄、标签、简介、台词、开场白与话题引导都来自这些配置。
 
-### 修改剧情元数据
+### 修改剧情配置与元数据
 
-- 章节、任务、结局与好感区间定义在 `backend/src/story/metadata.js`（接口返回与 Prompt 使用），前端展示用的标题文案在 `frontend/src/config/story.js`。两处需保持 ID 一致。Phase 3 之前这些数据只用于展示，不会驱动剧情推进。
+- 每个角色的剧情配置（章节顺序、任务、事件触发条件与效果、结局条件）位于 `backend/src/story/<characterId>.js`（`zhixia.js`、`baiye.js`、`natsume.js`），由 `backend/src/story/index.js` 注册并在后端启动时统一校验；
+- `backend/src/story/metadata.js` 提供章节、任务、结局的展示元数据（标题、简介、`epilogue` 与 `afterstoryPrompt`）及好感区间，接口返回与 Prompt 使用；
+- 前端展示用的标题文案在 `frontend/src/config/story.js`，需与后端 ID 保持一致；
+- 剧情配置是服务端代码，不是可上传的 JSON，修改后重启后端生效；校验失败时后端会拒绝启动并列出错误。
 
 ### 替换角色立绘
 
@@ -1364,16 +1436,16 @@ npm run build
 
 ### 调整数量与预算限制
 
-- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流、`MEMORY_*` 记忆抽取频率 / 上限 / 预算 / 阈值 / 超时 / 模型 / 温度等）；
-- 固定限制集中在 `backend/src/config/limits.js`（含记忆抽取窗口、手动抽取限流、归档前 flush 等待、事实字段长度等常量），前端对应的展示常量在 `frontend/src/config/constants.js`，修改时请保持两端一致。
+- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流、`MEMORY_*` 记忆抽取频率 / 上限 / 预算 / 阈值 / 超时 / 模型 / 温度、`STORY_*` 剧情判定与预算等）；
+- 固定限制集中在 `backend/src/config/limits.js`（含记忆抽取窗口、手动抽取限流、归档前 flush 等待、事实字段长度、剧情效果 / 日志 / 注记 / flag 上限等常量），前端对应的展示常量在 `frontend/src/config/constants.js` 与 `frontend/src/config/story.js`，修改时请保持两端一致。
 
 ---
 
 ## 已知说明
 
-- **开发阶段**：Phase 0（会话底座）、Phase 1（存档系统）与 Phase 2（长期记忆）已完成；剧情引擎（Phase 3）与后日谈（Phase 3.5）仅完成了数据结构、Prompt 渲染、存储方法与部分接口预留，尚未接入聊天链路与界面。因此 `memory` 字段已由 Phase 2 自动维护，而 `story.affinity`、`story.log` 等字段仍保持默认值，`done.story` 恒为空数组，会话不会进入 `ended` 状态，带 `aft_` 会话的聊天请求固定返回 `AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；后日谈记忆隔离将在 Phase 3.5 实现；
+- **开发阶段**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）与 Phase 3（剧情引擎）已完成；后日谈（Phase 3.5）尚未实现，仅完成数据结构、Prompt 渲染、存储方法与接口预留——带 `aft_` 会话的聊天请求返回 `AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`，结局画面的「后日谈」按钮会提示「后日谈暂未开启，敬请期待。」；6 个结局的 `afterstoryPrompt` 已在 Phase 3 配置并校验，后日谈记忆隔离将在 Phase 3.5 实现；
 - 回复采用 SSE 流式返回：模型开启 `stream: true`，后端逐段转发模型接口推送的增量，前端通过显示队列逐字弹出展示（标点后短暂停顿），支持随时停止生成并保留已展示内容；等待首段回复时显示「正在组织语言…」；
 - 限流、会话「生成中」占用标记均为单进程内存实现，适用于单实例部署；多实例部署时应替换为共享存储（如 Redis）；
 - 玩家数据以本地 JSON 文件保存在后端 `DATA_DIR` 中，按 `X-Player-Id` 隔离；`X-Player-Id` 不是登录鉴权，清除浏览器数据会丢失访问旧数据的凭据。本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。长期记忆属于玩家数据的一部分，同样按玩家与会话隔离保存，不出现在日志或错误响应中，并可通过记忆面板或 `DELETE /api/player` 删除；
-- 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面、使用会话与存档功能，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示（长期记忆的自动 / 手动抽取也会静默跳过或返回 `MEMORY_EXTRACT_FAILED`）；
-- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`（Phase 2，实现备注见第 17–19 节）、`docs/02-story-engine.md`、`docs/04-afterstory.md`。
+- 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面、使用会话与存档功能，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示（长期记忆的自动 / 手动抽取也会静默跳过或返回 `MEMORY_EXTRACT_FAILED`；剧情判定同样跳过，semantic 事件回退到关键词匹配，auto 事件与结局仍按条件触发）；
+- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`（Phase 2，实现备注见第 17–19 节）、`docs/02-story-engine.md`（Phase 3，实现备注见第 14–15 节）、`docs/04-afterstory.md`。

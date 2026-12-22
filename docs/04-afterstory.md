@@ -843,8 +843,8 @@ actions：
 - [ ] 聊天链路：识别 `aft_` 资源、跳过剧情判定、`done.afterstory`、冻结 `state`、落库前存在性检查（Phase 0 已在入参校验中识别 `aft_` 前缀，并返回 `404 AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；后日谈聊天流程待 Phase 3.5）
 - [ ] 记忆服务：支持 afterstory 资源前缀，抽取/删除/清空只写临时文件，在途抽取保护
 - [x] 存档服务：拒绝后日谈 ID，返回 `409 AFTERSTORY_READONLY`（Phase 1 已完成）
-- [x] `promptBuilder`：`【后日谈】` 段与预算、结局 `afterstoryPrompt` 读取（Phase 0 已完成渲染与预算，`afterstoryPrompt` 暂回退到 `epilogue`；配置读取与校验待 Phase 3.5）
-- [ ] 剧情配置：6 个结局补充 `afterstoryPrompt`，校验与测试
+- [x] `promptBuilder`：`【后日谈】` 段与预算、结局 `afterstoryPrompt` 读取（Phase 0 已完成渲染与预算；Phase 3 已为全部 6 个结局补齐 `afterstoryPrompt` 并纳入校验）
+- [x] 剧情配置：6 个结局补充 `afterstoryPrompt`，校验与测试（Phase 3 已完成：`backend/src/story/{metadata,zhixia,baiye,natsume}.js`、`schema.js` 必填校验、`storySchema.test.js`）
 - [x] 删除会话/玩家时级联删除后日谈；启动与定时 TTL 清理（会话删除级联与删除玩家目录已随 Phase 0 完成；启动与定时 TTL 清理待 Phase 3.5）
 - [ ] 前端：`api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与离开守卫（Phase 0 已预留 `api/afterstory.js` 请求封装，页面与 store 待 Phase 3.5）
 - [ ] 前端：结局画面「后日谈」按钮、后日谈横幅、冻结状态侧栏、记忆面板后日谈模式
@@ -862,9 +862,9 @@ actions：
 
 ---
 
-## 16. 实现备注（Phase 0 / Phase 1 预置）
+## 16. 实现备注（Phase 0 / Phase 1 预置，Phase 3 补充）
 
-> 状态：后日谈本体（`afterstoryService.js`、路由、前端页面、TTL 清理、记忆隔离）留待 Phase 3.5。Phase 0（会话底座）与 Phase 1（存档系统）已完成以下“地基”，后续实现直接复用，不要重复造轮子。
+> 状态：后日谈本体（`afterstoryService.js`、路由、前端页面、TTL 清理、记忆隔离）留待 Phase 3.5。Phase 0（会话底座）与 Phase 1（存档系统）已完成以下“地基”，Phase 3 已补齐 6 个结局的 `afterstoryPrompt` 配置与校验，并在结局画面预置「后日谈」入口（调用 `createAfterstory`，当前后端返回 404 时提示「后日谈暂未开启，敬请期待。」）；后续实现直接复用，不要重复造轮子。
 
 ### 16.1 存储层（Phase 0 已完成）
 
@@ -906,7 +906,7 @@ actions：
 - `backend/src/services/promptBuilder.js` 已提供 `mode: 'afterstory'` 的完整组装路径，供 Phase 3.5 直接调用：
   - `renderAfterstorySection({ characterId, story, ending, budget = LIMITS.STORY_PROMPT_BUDGET })`，标题 `【后日谈】`，预算 600 字（当前复用 `STORY_PROMPT_BUDGET`）：
     1. `故事已经结束。结局：{ending.title}`（≤ 60 字）；
-    2. 结局背景文本：`ending.afterstoryPrompt ?? ending.epilogue ?? ending.summary`（≤ 300 字）——当前元数据尚未配置 `afterstoryPrompt`，实际使用 `epilogue`；
+    2. 结局背景文本：`ending.afterstoryPrompt ?? ending.epilogue ?? ending.summary`（≤ 300 字）——全部 6 个结局已在元数据与角色配置中配置 `afterstoryPrompt`，当前实际使用 `afterstoryPrompt`，回退仅作兜底；
     3. `关系：{band}`（由 `story.affinity` 换算区间标签，不注入数值）；
     4. 最多 3 条有效注记（未过期、按 `createdAt` 倒序），前缀 `结局时的近况：`，逐条 `- {text}`。
   - `AFTERSTORY_RULES`：`【后日谈规则】`，四条——不重新推动主线 / 不自行宣布新任务、章节、事件或结局；保持结局中的关系与情绪；玩家问起结局之后的事时自然延续、不编造重大变故；不提及“后日谈”“系统”“记忆”“好感度”等词。
@@ -921,16 +921,16 @@ actions：
 - `backend/src/config/env.js`：`afterstoryEnabled`（`AFTERSTORY_ENABLED`，默认 `true`）、`maxAfterstoryMessages`（`MAX_AFTERSTORY_MESSAGES`）、`afterstoryTtlHours`（`AFTERSTORY_TTL_HOURS`）；
 - `backend/.env.example` 已列出以上三个变量；
 - `frontend/src/api/afterstory.js`：已按 §9.1 预留请求封装 `createAfterstory` / `getAfterstory` / `getAfterstoryMessages` / `deleteAfterstory` / `getAfterstoryMemory` / `clearAfterstoryMemory` / `deleteAfterstoryMemoryFact` / `extractAfterstoryMemory`，当前无任何页面或 store 调用。
-- 尚未实现：`afterstoryService.js`、`routes/afterstory.js`、`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`、`AFTERSTORY_PROMPT_BUDGET_CHARS`、记忆服务的 `aft_` 前缀支持、前端 `stores/afterstory.js` / `AfterstoryView.vue` / 路由与守卫 / 结局画面入口 / 后日谈横幅、6 个结局的 `afterstoryPrompt`。
+- 尚未实现：`afterstoryService.js`、`routes/afterstory.js`、`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`、`AFTERSTORY_PROMPT_BUDGET_CHARS`、记忆服务的 `aft_` 前缀支持、前端 `stores/afterstory.js` / `AfterstoryView.vue` / 路由与守卫 / 后日谈横幅（结局画面 `EndingOverlay.vue` 的「后日谈」按钮已预置，当前仅提示暂未开启）。
 
 ---
 
-## 17. 与设计的差异（Phase 0 / Phase 1 预置）
+## 17. 与设计的差异（Phase 0 / Phase 1 预置，Phase 3 补充）
 
 | 设计 | 实际实现 | 说明 |
 | --- | --- | --- |
 | `afterstoryId` 必须匹配 `^aft_[0-9a-f-]{36}$` | `AFTERSTORY_ID_PATTERN = /^aft_[a-z0-9-]{8,64}$/` | 与 `sav_` / `sess_` / `msg_` 等 ID 校验风格一致；`generateAfterstoryId()` 生成 `aft_<uuid>` |
-| 结局配置必填 `afterstoryPrompt` | 元数据尚未配置；`renderAfterstorySection` 按 `afterstoryPrompt ?? epilogue ?? summary` 回退 | Phase 3.5 补充 6 个结局的 `afterstoryPrompt` 与校验，届时回退仅作为兜底 |
+| 结局配置必填 `afterstoryPrompt` | 已在 `metadata.js` 与三个角色配置中为全部 6 个结局补齐，并由 `schema.js` 强制校验（非空、≤ 300 字）；`renderAfterstorySection` 仍按 `afterstoryPrompt ?? epilogue ?? summary` 回退 | 回退仅作为兜底 |
 | 后日谈 Prompt 预算配置项 `AFTERSTORY_PROMPT_BUDGET_CHARS`（默认 600，含 `【后日谈】` + `【后日谈规则】`） | 暂复用 `LIMITS.STORY_PROMPT_BUDGET = 600`，预算只约束 `【后日谈】` 段（含标题），`AFTERSTORY_RULES` 与 `AFTERSTORY_OUTPUT_RULES` 作为固定规则不计入预算 | 预算数值一致；`afterstoryPrompt` 上限 300 字、注记最多 3 条，规则文本为常量；Phase 3.5 如需单独调整再新增配置 |
 | `AFTERSTORY_RULES` 为设计中的规则文案 | 已按 §6.2 实现为四条 `【后日谈规则】` + `AFTERSTORY_OUTPUT_RULES`（后者不提及“后日谈”一词，避免模型复述） | 见 `promptBuilder.js` |
 | 配置项 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` | 尚未加入 `env.js` / `.env.example` | 随 TTL 清理在 Phase 3.5 实现 |

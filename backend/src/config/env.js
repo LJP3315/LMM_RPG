@@ -144,6 +144,47 @@ export function loadConfig(env = process.env) {
       String(env.MODEL_NAME ?? '').trim() ||
       'gpt-4o-mini',
     memoryTemperature: toFloat(env.MEMORY_TEMPERATURE, 0, { min: 0, max: 2 }),
+
+    // ---- 剧情引擎（Phase 3） ----
+    storyEnabled: toBool(env.STORY_ENABLED, true),
+    storyMaxCandidates: toInt(env.STORY_MAX_CANDIDATES, LIMITS.STORY_MAX_CANDIDATES, {
+      min: 1,
+      max: 10,
+    }),
+    storyJudgeTimeoutMs: toInt(env.STORY_JUDGE_TIMEOUT_MS, LIMITS.STORY_JUDGE_TIMEOUT_MS, {
+      min: 500,
+      max: 30000,
+    }),
+    storyJudgeMinConfidence: toFloat(
+      env.STORY_JUDGE_MIN_CONFIDENCE,
+      LIMITS.STORY_JUDGE_MIN_CONFIDENCE,
+      { min: 0, max: 1 },
+    ),
+    storyJudgeRecentMessages: toInt(
+      env.STORY_JUDGE_RECENT_MESSAGES,
+      LIMITS.STORY_JUDGE_RECENT_MESSAGES,
+      { min: 2, max: 50 },
+    ),
+    storyJudgeMaxTokens: toInt(env.STORY_JUDGE_MAX_TOKENS, LIMITS.STORY_JUDGE_MAX_TOKENS, {
+      min: 50,
+      max: 2000,
+    }),
+    storyJudgeTemperature: toFloat(
+      env.STORY_JUDGE_TEMPERATURE,
+      LIMITS.STORY_JUDGE_TEMPERATURE,
+      { min: 0, max: 2 },
+    ),
+    storyModelName:
+      String(env.STORY_MODEL_NAME ?? '').trim() ||
+      String(env.MODEL_NAME ?? '').trim() ||
+      'gpt-4o-mini',
+    storyNotesMax: toInt(env.STORY_NOTES_MAX, LIMITS.MAX_STORY_NOTES, { min: 1, max: 50 }),
+    storyLogMax: toInt(env.STORY_LOG_MAX, LIMITS.MAX_STORY_LOG, { min: 1, max: 500 }),
+    storyPromptBudgetChars: toInt(
+      env.STORY_PROMPT_BUDGET_CHARS,
+      LIMITS.STORY_PROMPT_BUDGET,
+      { min: 100, max: 5000 },
+    ),
   };
 }
 

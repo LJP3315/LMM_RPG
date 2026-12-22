@@ -7,14 +7,18 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import LoadSaveDialog from '@/components/LoadSaveDialog.vue';
 import MessageBubble from '@/components/MessageBubble.vue';
 import SaveDialog from '@/components/SaveDialog.vue';
+import StoryCard from '@/components/StoryCard.vue';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { MESSAGES_PAGE_SIZE } from '@/config/constants';
 import {
   affinityBandOf,
   chapterTitleOf,
+  effectsOf,
   endingTitleOf,
   factCategoryLabel,
+  mergeStoryCardsIntoMessages,
   questTitleOf,
+  storyLogTypeLabel as logTypeLabel,
 } from '@/config/story';
 import { toApiError } from '@/api/http';
 import { getSave, getSaveMessages } from '@/api/saves';
@@ -40,13 +44,6 @@ const NOT_FOUND_CODES = new Set([
   'INVALID_SAVE_ID',
   'PLAYER_NOT_FOUND',
 ]);
-const LOG_TYPE_LABELS = {
-  event: '事件',
-  quest_start: '任务开启',
-  quest_complete: '任务完成',
-  chapter_advance: '章节推进',
-  ending: '结局',
-};
 
 const mode = computed(() => (route.name === 'archive-save' ? 'save' : 'session'));
 const reviewId = computed(() => String(route.params.id || ''));
@@ -250,35 +247,12 @@ const defaultSaveName = computed(() =>
   }),
 );
 
-function logTypeLabel(type) {
-  return LOG_TYPE_LABELS[type] || '记录';
-}
-
-function effectLabel(effect) {
-  if (!effect || typeof effect !== 'object') return '';
-  if (effect.type === 'affinity' && Number.isFinite(Number(effect.delta))) {
-    const delta = Number(effect.delta);
-    return `好感 ${delta >= 0 ? '+' : ''}${delta}`;
-  }
-  if (effect.type === 'quest_start') {
-    return effect.title ? `开启任务：${effect.title}` : '开启新任务';
-  }
-  if (effect.type === 'quest_complete') {
-    return effect.title ? `完成任务：${effect.title}` : '完成任务';
-  }
-  if (effect.type === 'chapter_advance') {
-    return effect.title ? `进入新章节：${effect.title}` : '进入新章节';
-  }
-  if (effect.type === 'ending') {
-    return effect.title ? `抵达结局：${effect.title}` : '抵达结局';
-  }
-  return typeof effect.title === 'string' ? effect.title : '';
-}
-
-function effectsOf(entry) {
-  if (!entry || !Array.isArray(entry.effects)) return [];
-  return entry.effects.map(effectLabel).filter(Boolean);
-}
+// 回顾页按 messageId 把剧情卡片合并进消息时间线（只读，未匹配到消息的卡片不单独展示）
+const timeline = computed(() =>
+  mergeStoryCardsIntoMessages(messages.value, reviewStory.value.log, {
+    includeUnmatched: false,
+  }),
+);
 
 /* ---------------- 数据加载 ---------------- */
 
@@ -610,12 +584,14 @@ onBeforeUnmount(() => {
             <div v-if="!hasMore && messages.length" class="review-start">
               <span>故事的开头</span>
             </div>
-            <MessageBubble
-              v-for="message in messages"
-              :key="message.id"
-              :message="message"
-              :character="character"
-            />
+            <template v-for="item in timeline" :key="item.key">
+              <MessageBubble
+                v-if="item.kind === 'message'"
+                :message="item.message"
+                :character="character"
+              />
+              <StoryCard v-else :card="item.card" />
+            </template>
             <p v-if="!messages.length" class="review-empty">这段故事还没有留下对话。</p>
           </div>
         </div>

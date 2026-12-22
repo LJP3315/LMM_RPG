@@ -18,6 +18,8 @@ import { getPlayerId, regeneratePlayerId } from '@/utils/playerId';
 import { toTimestamp } from '@/utils/saveFormat';
 import { loadStoredConversations, saveStoredConversations } from '@/utils/storage';
 import { StreamDisplayQueue } from '@/utils/streamDisplayQueue';
+import { chapterOf, endingTitleOf, questOf } from '@/config/story';
+import { useStoryStore } from '@/stores/story';
 
 function createSlot() {
   return {
@@ -202,6 +204,7 @@ export const useChatStore = defineStore('chat', {
       this.serverWarning = '';
       this.serverError = '';
       this._connectPromise = null;
+      useStoryStore().clearAll();
 
       const stored = loadStoredConversations();
       this.storageWarning = stored.ok ? '' : STORAGE_WARNING;
@@ -441,10 +444,13 @@ export const useChatStore = defineStore('chat', {
       this.conversations[characterId] = slot;
 
       const previousSessionId = this.sessionIdByCharacter[characterId];
-      if (previousSessionId && previousSessionId !== session.id && this.pendingBySession[previousSessionId]) {
-        const nextPending = { ...this.pendingBySession };
-        delete nextPending[previousSessionId];
-        this.pendingBySession = nextPending;
+      if (previousSessionId && previousSessionId !== session.id) {
+        if (this.pendingBySession[previousSessionId]) {
+          const nextPending = { ...this.pendingBySession };
+          delete nextPending[previousSessionId];
+          this.pendingBySession = nextPending;
+        }
+        useStoryStore().clear(previousSessionId);
       }
 
       this.sessions = {
@@ -452,6 +458,7 @@ export const useChatStore = defineStore('chat', {
         [characterId]: this._buildServerSession(session, messages),
       };
       this.sessionIdByCharacter = { ...this.sessionIdByCharacter, [characterId]: session.id };
+      useStoryStore().hydrateFromSession(session);
       this.sessionSummaries = {
         ...this.sessionSummaries,
         [characterId]: buildSummaryFromSession(session, messages),
@@ -515,30 +522,102 @@ export const useChatStore = defineStore('chat', {
       };
     },
 
-    /** 把 done 事件里的剧情状态合并到当前会话（Phase 0 后端为 no-op，先兼容结构） */
-    _applyDoneState(characterId, done) {
+    /** 把 done 事件里的剧情状态合并到当前会话，并同步到 story store */
+    _applyDoneState(characterId, done, meta = {}) {
       const session = this.sessions[characterId];
       if (!session) return;
+      const storyEvents = Array.isArray(meta.storyEvents) ? meta.storyEvents : [];
+      const safeDone = done && typeof done === 'object' ? done : {};
       const next = { ...session };
-      if (done && done.state && typeof done.state === 'object') {
-        const state = done.state;
+
+      if (safeDone.state && typeof safeDone.state === 'object') {
+        const state = safeDone.state;
         const story = { ...(session.story || {}) };
         if (typeof state.chapterId === 'string') story.chapterId = state.chapterId;
-        if (typeof state.affinity === 'number' && Number.isFinite(state.affinity)) story.affinity = state.affinity;
-        if (Array.isArray(state.completedQuestIds)) story.completedQuestIds = [...state.completedQuestIds];
+        if (typeof state.affinity === 'number' && Number.isFinite(state.affinity)) {
+          story.affinity = state.affinity;
+        }
+        if (Array.isArray(state.completedQuestIds)) {
+          story.completedQuestIds = [...state.completedQuestIds];
+        }
         if (state.endingId !== undefined) story.endingId = state.endingId ?? null;
-        if (state.activeQuest !== undefined) story.activeQuestId = state.activeQuest ? state.activeQuest.id : null;
+        if (state.activeQuest !== undefined) {
+          story.activeQuestId = state.activeQuest ? state.activeQuest.id : null;
+        }
         next.story = story;
-        if (state.chapterId && state.chapterTitle) {
+
+        if (typeof state.chapterId === 'string' && state.chapterId) {
+          const metaChapter = chapterOf(characterId, state.chapterId);
+          const previousChapter = session.currentChapter;
+          const sameChapter = Boolean(previousChapter && previousChapter.id === state.chapterId);
           next.currentChapter = {
             id: state.chapterId,
-            title: state.chapterTitle,
-            summary: session.currentChapter?.summary ?? '',
+            title:
+              state.chapterTitle ||
+              (sameChapter ? previousChapter.title : '') ||
+              metaChapter?.title ||
+              state.chapterId,
+            summary: sameChapter
+              ? previousChapter.summary || metaChapter?.summary || ''
+              : metaChapter?.summary || '',
           };
         }
-        if (state.endingId) next.status = 'ended';
+
+        if (state.activeQuest !== undefined) {
+          if (state.activeQuest) {
+            const questId = state.activeQuest.id;
+            const metaQuest = questOf(characterId, questId);
+            const previousQuest =
+              session.activeQuest && session.activeQuest.id === questId ? session.activeQuest : null;
+            next.activeQuest = {
+              id: questId,
+              title:
+                state.activeQuest.title ||
+                previousQuest?.title ||
+                metaQuest?.title ||
+                '未知任务',
+              description:
+                state.activeQuest.description ||
+                previousQuest?.description ||
+                metaQuest?.description ||
+                '',
+            };
+          } else {
+            next.activeQuest = null;
+          }
+        }
+
+        if (state.endingId) {
+          const previousEnding =
+            session.ending && session.ending.id === state.endingId ? session.ending : null;
+          next.ending = previousEnding
+            ? { ...previousEnding }
+            : {
+                id: state.endingId,
+                title: endingTitleOf(characterId, state.endingId) || state.endingId,
+                epilogue: '',
+              };
+          next.status = 'ended';
+        } else if (state.endingId === null) {
+          next.ending = null;
+        }
       }
+
       this.sessions = { ...this.sessions, [characterId]: next };
+      this._updateSummary(characterId);
+
+      const sessionId = session.id || this.sessionIdByCharacter[characterId];
+      if (sessionId && (done || storyEvents.length > 0)) {
+        useStoryStore().applyDoneState(sessionId, safeDone, {
+          characterId,
+          messageId:
+            meta.assistantMessageId ||
+            (typeof safeDone.assistantMessageId === 'string'
+              ? safeDone.assistantMessageId
+              : null),
+          storyEvents,
+        });
+      }
     },
 
     /** 服务端返回会话状态类错误时同步本地状态（已归档 / 已结束） */
@@ -749,7 +828,11 @@ export const useChatStore = defineStore('chat', {
             requestState.done = payload;
           };
           requestArgs.onStory = (events) => {
-            requestState.storyEvents = events;
+            if (!Array.isArray(events) || events.length === 0) return;
+            requestState.storyEvents = [
+              ...(Array.isArray(requestState.storyEvents) ? requestState.storyEvents : []),
+              ...events,
+            ];
           };
         }
         const reply = await streamChatMessage(requestArgs);
@@ -793,7 +876,16 @@ export const useChatStore = defineStore('chat', {
         current.pending = false;
         current.failed = null;
         if (serverMode) {
-          this._applyDoneState(characterId, done);
+          const storyEvents =
+            Array.isArray(done?.story) && done.story.length > 0
+              ? done.story
+              : Array.isArray(requestState.storyEvents)
+                ? requestState.storyEvents
+                : [];
+          this._applyDoneState(characterId, done, {
+            assistantMessageId: assistantId,
+            storyEvents,
+          });
           this._syncSessionMessages(characterId);
           this._syncPending(characterId);
           this._persist();

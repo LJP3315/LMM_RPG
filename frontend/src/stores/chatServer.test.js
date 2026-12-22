@@ -4,15 +4,20 @@ import { streamChatMessage } from '@/api/chat';
 import { ApiError } from '@/api/http';
 import { fetchPlayer } from '@/api/player';
 import { createSave as createSaveRequest } from '@/api/saves';
-import { createSession, migrateLocal } from '@/api/sessions';
+import { createSession, migrateLocal, getSessionStory } from '@/api/sessions';
 import { LOCAL_MODE_WARNING, MIGRATED_AT_KEY, STORAGE_KEY } from '@/config/constants';
 import { toSlotMessage, useChatStore } from '@/stores/chat';
+import { useStoryStore } from '@/stores/story';
 import { getPlayerId, regeneratePlayerId } from '@/utils/playerId';
 
 vi.mock('@/api/chat', () => ({ streamChatMessage: vi.fn() }));
 vi.mock('@/api/player', () => ({ fetchPlayer: vi.fn() }));
 vi.mock('@/api/saves', () => ({ createSave: vi.fn() }));
-vi.mock('@/api/sessions', () => ({ createSession: vi.fn(), migrateLocal: vi.fn() }));
+vi.mock('@/api/sessions', () => ({
+  createSession: vi.fn(),
+  migrateLocal: vi.fn(),
+  getSessionStory: vi.fn(),
+}));
 vi.mock('@/utils/playerId', () => ({ getPlayerId: vi.fn(), regeneratePlayerId: vi.fn() }));
 
 const CHARACTERS = [
@@ -155,6 +160,7 @@ beforeEach(() => {
   migrateLocal.mockReset();
   migrateLocal.mockResolvedValue({ imported: 0, skipped: 0, sessions: [] });
   createSaveRequest.mockReset();
+  getSessionStory.mockReset();
   getPlayerId.mockReset();
   getPlayerId.mockReturnValue(PLAYER_ID);
   regeneratePlayerId.mockReset();
@@ -925,7 +931,7 @@ describe('server mode send', () => {
     expect(session.currentChapter).toEqual({
       id: 'zhixia-ch2',
       title: '第二章 · 雨停之后',
-      summary: '雨季的开始',
+      summary: '信有了去处，你们之间有些话也到了该说的时候。',
     });
     expect(session.messages).toHaveLength(3);
     expect(session.messages[0]).toMatchObject({ id: 'msg-zhixia-greeting', kind: 'greeting' });
@@ -1048,6 +1054,215 @@ describe('server mode send', () => {
       title: '第一章 · 雨季来信',
       summary: '原有梗概',
     });
+  });
+
+  it('syncs story cards and state into the story store from done.story', async () => {
+    const store = await connectStore();
+    const storyStore = useStoryStore();
+    expect(storyStore.entryOf('ses-zhixia')).toMatchObject({
+      characterId: 'zhixia',
+      state: { chapterId: 'zhixia-ch1', affinity: 0, endingId: null },
+      chapter: { id: 'zhixia-ch1', title: '第一章 · 雨季来信', summary: '雨季的开始' },
+      cards: [],
+      endingVisible: false,
+    });
+
+    streamChatMessage.mockImplementationOnce((options) => {
+      options.onStory?.([
+        {
+          id: 'sse-ignored',
+          type: 'quest_start',
+          refId: 'zhixia.quest.letter',
+          title: 'SSE 事件',
+          text: '不应被采用',
+          effects: [],
+        },
+      ]);
+      options.onDone?.({
+        reply: '知夏把信推到你面前。',
+        sessionId: 'ses-zhixia',
+        userMessageId: 'srv-user-1',
+        assistantMessageId: 'srv-assistant-1',
+        state: {
+          chapterId: 'zhixia-ch2',
+          chapterTitle: '第二章 · 雨停之后',
+          affinity: 65,
+          completedQuestIds: ['zhixia.quest.letter'],
+          activeQuest: null,
+          endingId: null,
+        },
+        story: [
+          {
+            id: 'evt-1',
+            type: 'quest_start',
+            refId: 'zhixia.quest.letter',
+            title: '新任务',
+            text: '知夏提起一封没寄出的信。',
+            effects: [
+              { type: 'affinity', delta: 5 },
+              { type: 'quest_start', title: '未寄出的信' },
+            ],
+          },
+          {
+            id: 'evt-2',
+            type: 'chapter_advance',
+            refId: 'zhixia-ch2',
+            title: '第二章 · 雨停之后',
+            text: '雨快停了。',
+            effects: [{ type: 'chapter_advance', title: '第二章 · 雨停之后' }],
+          },
+        ],
+      });
+      return Promise.resolve('知夏把信推到你面前。');
+    });
+
+    await expect(store.send('zhixia', '那封信呢？')).resolves.toBe(true);
+
+    const session = store.sessions.zhixia;
+    expect(session.story).toMatchObject({
+      chapterId: 'zhixia-ch2',
+      affinity: 65,
+      activeQuestId: null,
+      completedQuestIds: ['zhixia.quest.letter'],
+      endingId: null,
+    });
+    expect(session.currentChapter).toEqual({
+      id: 'zhixia-ch2',
+      title: '第二章 · 雨停之后',
+      summary: '信有了去处，你们之间有些话也到了该说的时候。',
+    });
+    expect(session.activeQuest).toBe(null);
+
+    const entry = storyStore.entryOf('ses-zhixia');
+    expect(entry.state).toMatchObject({
+      chapterId: 'zhixia-ch2',
+      affinity: 65,
+      affinityBand: '信任',
+      activeQuestId: null,
+      completedQuestIds: ['zhixia.quest.letter'],
+      endingId: null,
+    });
+    expect(entry.chapter).toEqual({
+      id: 'zhixia-ch2',
+      title: '第二章 · 雨停之后',
+      summary: '信有了去处，你们之间有些话也到了该说的时候。',
+    });
+    expect(entry.completedQuests).toEqual([{ id: 'zhixia.quest.letter', title: '未寄出的信' }]);
+    expect(entry.cards).toHaveLength(2);
+    expect(entry.cards.map((card) => card.id)).toEqual(['evt-1', 'evt-2']);
+    expect(entry.cards.every((card) => card.messageId === 'srv-assistant-1')).toBe(true);
+    expect(entry.cards.every((card) => typeof card.at === 'string' && card.at.length > 0)).toBe(true);
+    expect(entry.cards[0].effects).toEqual([
+      { type: 'affinity', delta: 5 },
+      { type: 'quest_start', title: '未寄出的信' },
+    ]);
+    expect(entry.log.map((item) => item.id)).toEqual(['evt-1', 'evt-2']);
+    expect(entry.ending).toBe(null);
+    expect(entry.endingVisible).toBe(false);
+  });
+
+  it('falls back to SSE story events when done.story is empty', async () => {
+    const store = await connectStore();
+    const storyStore = useStoryStore();
+    streamChatMessage.mockImplementationOnce((options) => {
+      options.onStory?.([
+        {
+          type: 'quest_complete',
+          refId: 'zhixia.quest.letter',
+          title: '任务完成',
+          text: '信终于寄出去了。',
+          effects: [{ type: 'quest_complete', title: '未寄出的信' }],
+        },
+      ]);
+      options.onDone?.({
+        reply: '她轻轻说了声谢谢。',
+        sessionId: 'ses-zhixia',
+        userMessageId: 'srv-user-2',
+        assistantMessageId: 'srv-assistant-2',
+        state: {
+          chapterId: 'zhixia-ch1',
+          affinity: 55,
+          activeQuest: { id: 'zhixia.quest.letter', title: '未寄出的信' },
+          completedQuestIds: [],
+          endingId: null,
+        },
+        story: [],
+      });
+      return Promise.resolve('她轻轻说了声谢谢。');
+    });
+
+    await expect(store.send('zhixia', '寄出去吧')).resolves.toBe(true);
+
+    const entry = storyStore.entryOf('ses-zhixia');
+    expect(entry.cards).toHaveLength(1);
+    expect(entry.cards[0]).toMatchObject({
+      id: 'story-srv-assistant-2-0-quest_complete',
+      type: 'quest_complete',
+      refId: 'zhixia.quest.letter',
+      messageId: 'srv-assistant-2',
+      effects: [{ type: 'quest_complete', title: '未寄出的信' }],
+    });
+    expect(entry.log).toHaveLength(1);
+    expect(entry.quest).toEqual({
+      id: 'zhixia.quest.letter',
+      title: '未寄出的信',
+      description: '帮知夏找到那封没有寄出的信，并决定要不要寄出去。',
+    });
+  });
+
+  it('syncs the ending into the session and story store when done reports one', async () => {
+    const store = await connectStore();
+    const storyStore = useStoryStore();
+    streamChatMessage.mockImplementationOnce((options) => {
+      options.onDone?.({
+        reply: '雨停了。',
+        sessionId: 'ses-zhixia',
+        userMessageId: 'srv-user-3',
+        assistantMessageId: 'srv-assistant-3',
+        state: {
+          chapterId: 'zhixia-ch2',
+          chapterTitle: '第二章 · 雨停之后',
+          affinity: 92,
+          completedQuestIds: ['zhixia.quest.letter'],
+          activeQuest: null,
+          endingId: 'zhixia.ending.rain_clear',
+        },
+        story: [
+          {
+            id: 'evt-ending',
+            type: 'ending',
+            refId: 'zhixia.ending.rain_clear',
+            title: '雨停之后',
+            text: '雨停了，她把信放进了邮筒。',
+            effects: [{ type: 'ending', title: '雨停之后' }],
+          },
+        ],
+      });
+      return Promise.resolve('雨停了。');
+    });
+
+    await expect(store.send('zhixia', '再见')).resolves.toBe(true);
+
+    const session = store.sessions.zhixia;
+    expect(session.status).toBe('ended');
+    expect(session.ending).toEqual({ id: 'zhixia.ending.rain_clear', title: '雨停之后', epilogue: '' });
+    expect(session.story.endingId).toBe('zhixia.ending.rain_clear');
+    expect(store.sessionSummaries.zhixia).toMatchObject({
+      status: 'ended',
+      endingId: 'zhixia.ending.rain_clear',
+    });
+
+    const entry = storyStore.entryOf('ses-zhixia');
+    expect(entry.state).toMatchObject({
+      chapterId: 'zhixia-ch2',
+      affinity: 92,
+      affinityBand: '很重要的人',
+      endingId: 'zhixia.ending.rain_clear',
+    });
+    expect(entry.ending).toEqual({ id: 'zhixia.ending.rain_clear', title: '雨停之后', epilogue: '' });
+    expect(entry.endingVisible).toBe(true);
+    expect(entry.cards.map((card) => card.id)).toEqual(['evt-ending']);
+    expect(entry.cards[0].messageId).toBe('srv-assistant-3');
   });
 
   it('still commits the reply when no done payload arrives', async () => {
@@ -1353,6 +1568,52 @@ describe('server mode session management', () => {
       name: '默认备注',
       note: '',
     });
+  });
+
+  it('hydrates, switches and clears story store entries with the session lifecycle', async () => {
+    const store = await connectStore();
+    const storyStore = useStoryStore();
+    expect(storyStore.entryOf('ses-zhixia')).toBeTruthy();
+    expect(storyStore.entryOf('ses-baiye')).toBeTruthy();
+    expect(storyStore.entryOf('ses-natsume')).toBeTruthy();
+
+    const loaded = makeSession({
+      characterId: 'zhixia',
+      id: 'ses-loaded',
+      status: 'ended',
+      story: {
+        chapterId: 'zhixia-ch2',
+        affinity: 88,
+        completedQuestIds: ['zhixia.quest.letter'],
+        endingId: 'zhixia.ending.rain_clear',
+        totalUserTurns: 12,
+      },
+      currentChapter: { id: 'zhixia-ch2', title: '第二章 · 雨停之后', summary: '第二章梗概' },
+      ending: { id: 'zhixia.ending.rain_clear', title: '雨停之后', epilogue: '雨停了。' },
+    });
+    expect(store.loadSession(loaded)).toBe(true);
+    expect(storyStore.entryOf('ses-zhixia')).toBe(null);
+    expect(storyStore.entryOf('ses-loaded')).toMatchObject({
+      characterId: 'zhixia',
+      state: { chapterId: 'zhixia-ch2', affinity: 88, endingId: 'zhixia.ending.rain_clear' },
+      ending: { id: 'zhixia.ending.rain_clear', title: '雨停之后', epilogue: '雨停了。' },
+      endingVisible: true,
+    });
+    expect(storyStore.entryOf('ses-baiye')).toBeTruthy();
+
+    createSession.mockResolvedValueOnce(
+      makeSession({ characterId: 'zhixia', id: 'ses-new', messages: [] }),
+    );
+    await expect(store.startNew('zhixia')).resolves.toBe(true);
+    expect(storyStore.entryOf('ses-loaded')).toBe(null);
+    expect(storyStore.entryOf('ses-new')).toMatchObject({
+      characterId: 'zhixia',
+      state: { chapterId: 'zhixia-ch1', affinity: 0, endingId: null },
+      endingVisible: false,
+    });
+
+    store.hydrate([{ id: 'zhixia', name: '林知夏', greeting: '知夏的问候' }]);
+    expect(storyStore.bySession).toEqual({});
   });
 
   it('resets all server session state when the hydrated roster changes', async () => {

@@ -308,6 +308,7 @@ export function buildSystemPrompt({
   ending = null,
   now = Date.now(),
   memoryOptions = null,
+  storyOptions = null,
 } = {}) {
   const sections = [];
   if (typeof character?.systemPrompt === 'string' && character.systemPrompt) {
@@ -343,10 +344,22 @@ export function buildSystemPrompt({
     }
     sections.push(AFTERSTORY_OUTPUT_RULES);
   } else {
-    const storySection = renderStorySection({ characterId: character?.id, story });
-    if (storySection) {
-      sections.push(storySection);
-      sections.push(STORY_RULES);
+    const storyEnabled =
+      !(storyOptions && typeof storyOptions === 'object' && storyOptions.enabled === false);
+    if (storyEnabled) {
+      const storySection = renderStorySection({
+        characterId: character?.id,
+        story,
+        ...(storyOptions &&
+        typeof storyOptions === 'object' &&
+        Number.isFinite(storyOptions.budget)
+          ? { budget: storyOptions.budget }
+          : {}),
+      });
+      if (storySection) {
+        sections.push(storySection);
+        sections.push(STORY_RULES);
+      }
     }
     sections.push(OUTPUT_RULES);
   }
@@ -384,6 +397,7 @@ export function buildPrompt({
   ending = null,
   now = Date.now(),
   memoryOptions = null,
+  storyOptions = null,
 } = {}) {
   const messages = Array.isArray(session?.messages) ? session.messages : [];
   let message = null;
@@ -406,6 +420,7 @@ export function buildPrompt({
     ending,
     now,
     memoryOptions,
+    storyOptions,
   });
 
   return { systemPrompt, history, message };

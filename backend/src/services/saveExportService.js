@@ -362,8 +362,17 @@ function validateImportStory(rawStory, { characterId, messageIds, now }) {
     for (const [key, value] of Object.entries(rawStory.flags)) {
       if (count >= LIMITS.MAX_STORY_FLAGS) break;
       if (DANGEROUS_KEYS.has(key)) continue;
-      if (typeof value !== 'boolean') {
-        throw importValidationError('flags 的值必须是布尔值。');
+      if (typeof key !== 'string' || !key || key.length > LIMITS.MAX_STORY_FLAG_KEY_LENGTH) {
+        throw importValidationError('flags 的键名不合法。');
+      }
+      const validValue =
+        typeof value === 'boolean'
+        || (typeof value === 'number' && Number.isFinite(value))
+        || (typeof value === 'string' && value.length <= LIMITS.MAX_STORY_FLAG_STRING_LENGTH);
+      if (!validValue) {
+        throw importValidationError(
+          `flags 的值必须是布尔值、有限数字或不超过 ${LIMITS.MAX_STORY_FLAG_STRING_LENGTH} 字符的字符串。`,
+        );
       }
       flags[key] = value;
       count += 1;

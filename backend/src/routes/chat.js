@@ -178,12 +178,52 @@ function buildSessionDonePayload({
 }
 
 /**
+ * 在助手回复落盘后执行剧情判定。永不抛出异常，失败时返回空事件。
+ */
+async function runStoryTurn({
+  storyEngine,
+  logger,
+  playerId,
+  sessionId,
+  messageId,
+  playerMessage,
+  character,
+}) {
+  if (!storyEngine || typeof storyEngine.processTurn !== 'function') {
+    return { session: null, storyEvents: [], ended: false };
+  }
+  try {
+    const result = await storyEngine.processTurn({
+      playerId,
+      sessionId,
+      messageId,
+      playerMessage,
+    });
+    return {
+      session: result?.session ?? null,
+      storyEvents: Array.isArray(result?.storyEvents) ? result.storyEvents : [],
+      ended: Boolean(result?.ended),
+    };
+  } catch (error) {
+    logger.warn?.('[chat] story turn failed', {
+      name: error?.name ?? 'Error',
+      code: error?.code ?? null,
+      characterId: character?.id ?? null,
+      sessionId,
+    });
+    return { session: null, storyEvents: [], ended: false };
+  }
+}
+
+/**
  * 会话模式下的流式回复：生成完成后写入助手消息；客户端中断时保存半截回复。
+ * 心跳在剧情判定期间保持，确保 done 之前连接不会因无数据被代理断开。
  */
 async function handleSessionStream({
   res,
   chatService,
   sessionService,
+  storyEngine = null,
   memoryService = null,
   logger,
   playerId,
@@ -197,113 +237,137 @@ async function handleSessionStream({
   const sse = createSseSession(res);
   const { controller } = sse;
 
-  let raw = '';
-  let streamError = null;
-
   try {
-    for await (const delta of chatService.streamReply({
-      character,
-      message: prompt.message,
-      history: prompt.history,
-      systemPrompt: prompt.systemPrompt,
-      signal: controller.signal,
-    })) {
-      if (sse.isClientClosed() || controller.signal.aborted) break;
-      raw += delta;
-      writeSseEvent(res, 'delta', { text: delta });
+    let raw = '';
+    let streamError = null;
+
+    try {
+      for await (const delta of chatService.streamReply({
+        character,
+        message: prompt.message,
+        history: prompt.history,
+        systemPrompt: prompt.systemPrompt,
+        signal: controller.signal,
+      })) {
+        if (sse.isClientClosed() || controller.signal.aborted) break;
+        raw += delta;
+        writeSseEvent(res, 'delta', { text: delta });
+      }
+    } catch (error) {
+      streamError = error;
     }
-  } catch (error) {
-    streamError = error;
+
+    const aborted = sse.isClientClosed() || controller.signal.aborted;
+    const unwritable = res.writableEnded || res.destroyed;
+
+    // 用户停止 / 客户端断开：保存已生成的部分回复并标记 interrupted
+    if (aborted || (unwritable && !streamError)) {
+      const partial = raw.trim();
+      if (partial) {
+        try {
+          await sessionService.appendAssistantMessage(playerId, sessionId, {
+            content: partial,
+            interrupted: true,
+            replaceMessageId: interruptedAssistant?.id ?? null,
+          });
+        } catch (error) {
+          logger.error?.('[chat] failed to persist interrupted reply', {
+            name: error?.name ?? 'Error',
+            code: error?.code ?? null,
+            characterId: character.id,
+            sessionId,
+          });
+        }
+      }
+      return;
+    }
+
+    if (streamError) {
+      if (!(streamError instanceof AppError)) {
+        logger.error?.('[chat] streaming failed unexpectedly', {
+          name: streamError?.name ?? 'Error',
+          characterId: character.id,
+        });
+      }
+      writeSseEvent(res, 'error', toErrorEventData(streamError));
+      return;
+    }
+
+    const reply = raw.trim();
+    if (!reply) {
+      writeSseEvent(res, 'error', { success: false, error: { ...EMPTY_REPLY_EVENT } });
+      return;
+    }
+
+    let saved;
+    try {
+      saved = await sessionService.appendAssistantMessage(playerId, sessionId, {
+        content: reply,
+        interrupted: false,
+        replaceMessageId: interruptedAssistant?.id ?? null,
+      });
+    } catch (error) {
+      logger.error?.('[chat] failed to persist reply', {
+        name: error?.name ?? 'Error',
+        code: error?.code ?? null,
+        characterId: character.id,
+        sessionId,
+      });
+      const publicError =
+        error instanceof AppError
+          ? error
+          : new AppError({
+              status: 500,
+              code: 'STORE_ERROR',
+              message: '回复保存失败，请稍后重试。',
+              retryable: true,
+            });
+      writeSseEvent(res, 'error', toErrorEventData(publicError));
+      return;
+    }
+
+    // 剧情判定：心跳仍在运行；判定完成后先发 story，再发扩展后的 done
+    const storyResult = await runStoryTurn({
+      storyEngine,
+      logger,
+      playerId,
+      sessionId,
+      messageId: saved.message.id,
+      playerMessage: prompt.message,
+      character,
+    });
+    const finalSession = storyResult.session ?? saved.session;
+    const ended = storyResult.ended || finalSession.status === 'ended';
+
+    if (!sse.isClientClosed() && !res.writableEnded && !res.destroyed) {
+      if (storyResult.storyEvents.length > 0) {
+        writeSseEvent(res, 'story', { events: storyResult.storyEvents });
+      }
+      writeSseEvent(
+        res,
+        'done',
+        buildSessionDonePayload({
+          session: finalSession,
+          reply,
+          userMessageId,
+          assistantMessageId: saved.message.id,
+          storyEvents: storyResult.storyEvents,
+        }),
+      );
+    }
+
+    if (!ended) {
+      triggerMemoryExtraction({
+        memoryService,
+        logger,
+        playerId,
+        sessionId,
+        character,
+      });
+    }
   } finally {
     sse.stop();
   }
-
-  const aborted = sse.isClientClosed() || controller.signal.aborted;
-  const unwritable = res.writableEnded || res.destroyed;
-
-  // 用户停止 / 客户端断开：保存已生成的部分回复并标记 interrupted
-  if (aborted || (unwritable && !streamError)) {
-    const partial = raw.trim();
-    if (partial) {
-      try {
-        await sessionService.appendAssistantMessage(playerId, sessionId, {
-          content: partial,
-          interrupted: true,
-          replaceMessageId: interruptedAssistant?.id ?? null,
-        });
-      } catch (error) {
-        logger.error?.('[chat] failed to persist interrupted reply', {
-          name: error?.name ?? 'Error',
-          code: error?.code ?? null,
-          characterId: character.id,
-          sessionId,
-        });
-      }
-    }
-    return;
-  }
-
-  if (streamError) {
-    if (!(streamError instanceof AppError)) {
-      logger.error?.('[chat] streaming failed unexpectedly', {
-        name: streamError?.name ?? 'Error',
-        characterId: character.id,
-      });
-    }
-    writeSseEvent(res, 'error', toErrorEventData(streamError));
-    return;
-  }
-
-  const reply = raw.trim();
-  if (!reply) {
-    writeSseEvent(res, 'error', { success: false, error: { ...EMPTY_REPLY_EVENT } });
-    return;
-  }
-
-  let saved;
-  try {
-    saved = await sessionService.appendAssistantMessage(playerId, sessionId, {
-      content: reply,
-      interrupted: false,
-      replaceMessageId: interruptedAssistant?.id ?? null,
-    });
-  } catch (error) {
-    logger.error?.('[chat] failed to persist reply', {
-      name: error?.name ?? 'Error',
-      code: error?.code ?? null,
-      characterId: character.id,
-      sessionId,
-    });
-    const publicError =
-      error instanceof AppError
-        ? error
-        : new AppError({
-            status: 500,
-            code: 'STORE_ERROR',
-            message: '回复保存失败，请稍后重试。',
-            retryable: true,
-          });
-    writeSseEvent(res, 'error', toErrorEventData(publicError));
-    return;
-  }
-
-  writeSseEvent(
-    res,
-    'done',
-    buildSessionDonePayload({
-      session: saved.session,
-      reply,
-      userMessageId,
-      assistantMessageId: saved.message.id,
-    }),
-  );
-  triggerMemoryExtraction({
-    memoryService,
-    logger,
-    playerId,
-    sessionId,
-    character,
-  });
 }
 
 /**
@@ -315,8 +379,10 @@ async function handleSessionChat({
   validated,
   chatService,
   sessionService,
+  storyEngine = null,
   memoryService = null,
   memoryOptions = null,
+  storyOptions = null,
   busyTracker,
   logger,
   afterstoryEnabled = true,
@@ -381,6 +447,7 @@ async function handleSessionChat({
       currentMessageId: userMessage.id,
       excludeMessageIds: interruptedAssistant ? [interruptedAssistant.id] : [],
       memoryOptions,
+      storyOptions,
     });
     // 当前用户消息内容以服务端落盘的为准（重试时避免客户端篡改上下文）
     prompt.message = userMessage.content;
@@ -390,6 +457,7 @@ async function handleSessionChat({
         res,
         chatService,
         sessionService,
+        storyEngine,
         memoryService,
         logger,
         playerId,
@@ -422,22 +490,37 @@ async function handleSessionChat({
       replaceMessageId: interruptedAssistant?.id ?? null,
     });
 
-    res.json({
-      success: true,
-      ...buildSessionDonePayload({
-        session: saved.session,
-        reply,
-        userMessageId: userMessage.id,
-        assistantMessageId: saved.message.id,
-      }),
-    });
-    triggerMemoryExtraction({
-      memoryService,
+    const storyResult = await runStoryTurn({
+      storyEngine,
       logger,
       playerId,
       sessionId,
+      messageId: saved.message.id,
+      playerMessage: prompt.message,
       character,
     });
+    const finalSession = storyResult.session ?? saved.session;
+    const ended = storyResult.ended || finalSession.status === 'ended';
+
+    res.json({
+      success: true,
+      ...buildSessionDonePayload({
+        session: finalSession,
+        reply,
+        userMessageId: userMessage.id,
+        assistantMessageId: saved.message.id,
+        storyEvents: storyResult.storyEvents,
+      }),
+    });
+    if (!ended) {
+      triggerMemoryExtraction({
+        memoryService,
+        logger,
+        playerId,
+        sessionId,
+        character,
+      });
+    }
   } finally {
     busyTracker.release(sessionId);
   }
@@ -448,8 +531,10 @@ export function createChatRouter({
   rateLimiter,
   logger = console,
   sessionService = null,
+  storyEngine = null,
   memoryService = null,
   memoryOptions = null,
+  storyOptions = null,
   busyTracker = null,
   afterstoryEnabled = true,
 }) {
@@ -474,8 +559,10 @@ export function createChatRouter({
         validated,
         chatService,
         sessionService,
+        storyEngine,
         memoryService,
         memoryOptions,
+        storyOptions,
         busyTracker,
         logger,
         afterstoryEnabled,
