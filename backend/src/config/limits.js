@@ -45,6 +45,10 @@ export const LIMITS = Object.freeze({
   MAX_AFTERSTORY_MESSAGES: 200,
   /** 孤儿后日谈保留时长（小时） */
   AFTERSTORY_TTL_HOURS: 24,
+  /** 孤儿后日谈清理周期（分钟） */
+  AFTERSTORY_CLEANUP_INTERVAL_MINUTES: 60,
+  /** 后日谈注入 prompt 的总预算（字符，含【后日谈】与【后日谈规则】） */
+  AFTERSTORY_PROMPT_BUDGET: 600,
 
   // ---- 长期记忆 ----
   /** 单个会话可保存的记忆事实总数（含已失效） */

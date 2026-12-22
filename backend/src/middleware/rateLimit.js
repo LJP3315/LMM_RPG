@@ -60,6 +60,7 @@ export function createRateLimiter({
   }
 
   middleware.reset = () => hits.clear();
+  middleware.clearKey = (key) => hits.delete(key);
   middleware.stop = () => clearInterval(cleanupTimer);
 
   return middleware;

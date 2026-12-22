@@ -16,11 +16,12 @@ import SavePickerDialog from '@/components/SavePickerDialog.vue';
 import StoryCard from '@/components/StoryCard.vue';
 import StoryPanel from '@/components/StoryPanel.vue';
 import TypingIndicator from '@/components/TypingIndicator.vue';
-import { createAfterstory } from '@/api/afterstory';
 import { toApiError } from '@/api/http';
+import { getSession } from '@/api/sessions';
 import { getCharacterTheme, themeToCssVars } from '@/config/characterThemes';
 import { SITE_TITLE, STAGE_COLLAPSED_KEY } from '@/config/constants';
 import { chapterTitleOf, mergeStoryCardsIntoMessages } from '@/config/story';
+import { useAfterstoryStore } from '@/stores/afterstory';
 import { useArchiveStore } from '@/stores/archive';
 import { useCharacterStore } from '@/stores/characters';
 import { hasConversation, useChatStore } from '@/stores/chat';
@@ -34,6 +35,7 @@ const characterStore = useCharacterStore();
 const chatStore = useChatStore();
 const storyStore = useStoryStore();
 const archiveStore = useArchiveStore();
+const afterstoryStore = useAfterstoryStore();
 const toast = useToastStore();
 
 const scrollEl = ref(null);
@@ -365,11 +367,57 @@ function jumpToBottom() {
 
 /* ---------------- 数据加载 ---------------- */
 
+let restoringSession = false;
+
+/**
+ * 返回结局 / 读档后带 ?session= 回到对话页时，读取该会话并加载到当前角色槽位，
+ * 让已结束的会话重新展示结局画面；完成后去掉 query，避免刷新重复加载。
+ */
+async function restoreEndedSessionFromQuery() {
+  const requested = typeof route.query.session === 'string' ? route.query.session.trim() : '';
+  if (!requested || restoringSession || unmounted) return;
+  const cid = characterId.value;
+  if (!cid) return;
+  restoringSession = true;
+  try {
+    const restored = await getSession(requested);
+    if (unmounted) return;
+    if (
+      restored &&
+      typeof restored === 'object' &&
+      typeof restored.id === 'string' &&
+      restored.id &&
+      (!restored.characterId || restored.characterId === cid)
+    ) {
+      chatStore.loadSession(restored);
+      await nextTick();
+      if (!unmounted && stickToBottom.value) scheduleScroll({ smooth: false });
+    }
+  } catch (error) {
+    if (!unmounted) {
+      toast.error(toApiError(error).message || '读取会话失败，请稍后再试。');
+    }
+  } finally {
+    restoringSession = false;
+    if (!unmounted && route.query.session) {
+      try {
+        await router.replace({ name: 'chat', params: { characterId: cid } });
+      } catch {
+        // 去掉 query 失败不影响当前展示
+      }
+    }
+  }
+}
+
 function connectServerInBackground() {
-  // 服务端连接在后台进行，不阻塞首屏；连接完成后如果仍停留在底部则再对齐一次
+  // 服务端连接在后台进行，不阻塞首屏；连接完成后恢复目标会话并滚到底部
   Promise.resolve(chatStore.initServer())
-    .then((ok) => {
-      if (!ok || unmounted || !stickToBottom.value) return;
+    .then(async (ok) => {
+      if (!ok || unmounted) return;
+      if (typeof route.query.session === 'string' && route.query.session) {
+        await restoreEndedSessionFromQuery();
+      }
+      if (unmounted || !stickToBottom.value) return;
       nextTick(() => {
         if (!unmounted && stickToBottom.value) scheduleScroll({ smooth: false });
       });
@@ -573,12 +621,7 @@ async function onEndingAfterstory() {
   endingBusy.value = 'afterstory';
   endingError.value = '';
   try {
-    const result = await createAfterstory(sid);
-    const afterstoryId =
-      (typeof result?.afterstory?.id === 'string' && result.afterstory.id) ||
-      (typeof result?.afterstoryId === 'string' && result.afterstoryId) ||
-      (typeof result?.id === 'string' && result.id) ||
-      '';
+    const afterstoryId = await afterstoryStore.enter(sid);
     const routeReady = typeof router.hasRoute === 'function' && router.hasRoute('afterstory');
     if (!afterstoryId || !routeReady) {
       endingError.value = '后日谈暂未开启，敬请期待。';
@@ -588,15 +631,20 @@ async function onEndingAfterstory() {
     await router.push({ name: 'afterstory', params: { afterstoryId } });
   } catch (error) {
     const apiError = toApiError(error);
-    const unavailable =
+    if (apiError.code === 'AFTERSTORY_UNAVAILABLE') {
+      endingError.value = apiError.message || '该结局暂时无法进入后日谈。';
+    } else if (apiError.code === 'SESSION_NOT_ENDED') {
+      endingError.value = apiError.message || '只有已经结束的故事才能进入后日谈。';
+    } else if (apiError.code === 'SESSION_BUSY') {
+      endingError.value = apiError.message || '上一次的后日谈还在生成回复，请稍后再试。';
+    } else if (
       apiError.status === 404 ||
       apiError.status === 405 ||
       apiError.status === 501 ||
       apiError.code === 'AFTERSTORY_DISABLED' ||
-      apiError.code === 'AFTERSTORY_UNAVAILABLE' ||
       apiError.code === 'AFTERSTORY_NOT_FOUND' ||
-      apiError.code === 'NOT_FOUND';
-    if (unavailable) {
+      apiError.code === 'NOT_FOUND'
+    ) {
       endingError.value = '后日谈暂未开启，敬请期待。';
       toast.info('后日谈暂未开启');
     } else {

@@ -1016,7 +1016,7 @@ state: {
 
 - 后端 `backend/test/saveSystem.test.js`：创建（摘要、快照、名称 / 备注截断、参数校验）、列表 / 详情 / 消息分页 / 重命名 / 删除、版本不支持与损坏快照、branch 读档（归档旧会话、新会话字段、`parentSaveId`、只影响同角色）、带结局存档读成 `ended` 会话、会话上限、overwrite 读档与自动备份轮转（最多 3 份、仅问候语不备份）、存档上限、生成中 `409 SESSION_BUSY`、文件存储跨实例持久化。
 - 后端 `backend/test/saveExport.test.js`：单份导出信封与响应头、不泄露内部字段、纯读取；自动备份导出与文件名清洗；全部导出仅手动存档、升序、角色过滤、空列表；导出超过 2 MB 返回 413；单份 / 批量导入、身份字段重写、批量原子性与失败回滚、格式 / 版本 / 数量 / 角色 / 名称 / 备注 / 快照 / 消息 / 剧情校验、消息 ID 与时间清洗、危险键与便签日志清洗、记忆条数上限、名称默认值与截断、导入 body 限制（>128 KB 且 <2 MB 可导入，>2 MB 返回 413）、导入不修改已有数据。
-- 前端：`api/saves.test.js`（接口路径、blob 导出与文件名解析）、`stores/archive.test.js`（加载、创建、读档、重命名保留 `importedAt`、删除、导出、空导出、导入）、`utils/importPreview.test.js`（预检错误与预览字段）、`utils/saveFormat.test.js`（默认名与格式化）。受测试环境限制（vitest `environment: 'node'`，未安装 jsdom / `@vue/test-utils`），弹窗与页面组件没有组件级测试，SFC 正确性通过 `vite build` 验证；手工验收步骤见第 11.4 节（其中第 7、9 步涉及后日谈，需等 Phase 3.5 后执行）。
+- 前端：`api/saves.test.js`（接口路径、blob 导出与文件名解析）、`stores/archive.test.js`（加载、创建、读档、重命名保留 `importedAt`、删除、导出、空导出、导入）、`utils/importPreview.test.js`（预检错误与预览字段）、`utils/saveFormat.test.js`（默认名与格式化）。受测试环境限制（vitest `environment: 'node'`，未安装 jsdom / `@vue/test-utils`），弹窗与页面组件没有组件级测试，SFC 正确性通过 `vite build` 验证；手工验收步骤见第 11.4 节（其中第 7、9 步涉及后日谈，Phase 3.5 已完成后日谈，相关流程已在 `04-afterstory.md` 第 13.4 节与 `demo-script.md` 第 8 节覆盖）。
 
 ### 14.7 第 13 节开放问题的当前处理
 

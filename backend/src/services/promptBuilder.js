@@ -255,45 +255,59 @@ export function renderAfterstorySection({
   budget = LIMITS.STORY_PROMPT_BUDGET,
 } = {}) {
   if (!story || typeof story !== 'object') return '';
+  const safeBudget = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0;
+  if (safeBudget === 0) return '';
 
   const heading = '【后日谈】';
-  const lines = [];
-  let used = heading.length;
-
-  const pushLine = (text, { truncatable = true } = {}) => {
-    const remaining = budget - used - 1;
-    if (remaining < 2) return false;
-    if (text.length <= remaining) {
-      lines.push(text);
-      used += 1 + text.length;
-      return true;
-    }
-    if (!truncatable) return false;
-    const cut = text.slice(0, remaining).trimEnd();
-    if (!cut) return false;
-    lines.push(cut);
-    used += 1 + cut.length;
-    return true;
-  };
-
   const title = sanitizeInline(ending?.title ?? '故事结束', 60);
-  pushLine(`故事已经结束。结局：${title}`);
-
+  const titleLine = `故事已经结束。结局：${title}`;
+  const relationLine = `关系：${getAffinityBand(story.affinity ?? 0)}`;
   const promptText = sanitizeInline(
     ending?.afterstoryPrompt ?? ending?.epilogue ?? ending?.summary ?? '',
     300,
   );
-  if (promptText) pushLine(promptText);
-  pushLine(`关系：${getAffinityBand(story.affinity ?? 0)}`);
 
-  const notes = getValidNotes(story, 3);
-  if (notes.length > 0 && pushLine('结局时的近况：', { truncatable: false })) {
-    for (const note of notes) {
-      if (!pushLine(`- ${note.text}`)) break;
-    }
+  // 固定行：标题、关系；afterstoryPrompt 只使用固定行之后剩余的空间
+  const baseWithoutPrompt =
+    heading.length + 1 + titleLine.length + 1 + relationLine.length;
+  if (baseWithoutPrompt > safeBudget) {
+    return [heading, titleLine, relationLine].join('\n').slice(0, safeBudget).trimEnd();
   }
 
-  return [heading, ...lines].join('\n');
+  const promptLimit = safeBudget - baseWithoutPrompt - 1;
+  let promptLine = '';
+  if (promptText && promptLimit >= 2) {
+    promptLine = promptText.slice(0, promptLimit).trimEnd();
+  }
+
+  const fixedLines = [heading, titleLine];
+  if (promptLine) fixedLines.push(promptLine);
+  fixedLines.push(relationLine);
+  const fixed = fixedLines.join('\n');
+
+  // 注记只在固定行（含完整 afterstoryPrompt）之后剩余的预算内注入
+  const notes = getValidNotes(story, 3);
+  if (notes.length === 0) return fixed;
+
+  const notesHeading = '结局时的近况：';
+  const noteLines = [];
+  let used = fixed.length + 1 + notesHeading.length;
+  for (const note of notes) {
+    const remaining = safeBudget - used - 1;
+    if (remaining < 2) break;
+    const line = `- ${note.text}`;
+    if (line.length <= remaining) {
+      noteLines.push(line);
+      used += 1 + line.length;
+    } else {
+      const cut = line.slice(0, remaining).trimEnd();
+      if (cut) noteLines.push(cut);
+      break;
+    }
+  }
+  if (noteLines.length === 0) return fixed;
+
+  return [fixed, notesHeading, ...noteLines].join('\n');
 }
 
 /**
@@ -309,6 +323,7 @@ export function buildSystemPrompt({
   now = Date.now(),
   memoryOptions = null,
   storyOptions = null,
+  afterstoryOptions = null,
 } = {}) {
   const sections = [];
   if (typeof character?.systemPrompt === 'string' && character.systemPrompt) {
@@ -333,10 +348,20 @@ export function buildSystemPrompt({
   if (memorySection) sections.push(memorySection);
 
   if (mode === 'afterstory') {
+    const totalBudget =
+      afterstoryOptions &&
+      typeof afterstoryOptions === 'object' &&
+      Number.isFinite(afterstoryOptions.budget) &&
+      afterstoryOptions.budget > 0
+        ? Math.floor(afterstoryOptions.budget)
+        : LIMITS.AFTERSTORY_PROMPT_BUDGET;
+    // 总预算覆盖【后日谈】段 + 分隔符 + 【后日谈规则】
+    const sectionBudget = Math.max(0, totalBudget - AFTERSTORY_RULES.length - 2);
     const afterstorySection = renderAfterstorySection({
       characterId: character?.id,
       story,
       ending,
+      budget: sectionBudget,
     });
     if (afterstorySection) {
       sections.push(afterstorySection);
@@ -398,6 +423,7 @@ export function buildPrompt({
   now = Date.now(),
   memoryOptions = null,
   storyOptions = null,
+  afterstoryOptions = null,
 } = {}) {
   const messages = Array.isArray(session?.messages) ? session.messages : [];
   let message = null;
@@ -421,6 +447,7 @@ export function buildPrompt({
     now,
     memoryOptions,
     storyOptions,
+    afterstoryOptions,
   });
 
   return { systemPrompt, history, message };

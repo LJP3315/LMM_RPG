@@ -126,6 +126,22 @@ export function ensureSessionShape(session) {
   if (typeof session.source !== 'string') session.source = 'new';
   if (session.parentSaveId === undefined) session.parentSaveId = null;
 
+  ensureMemoryStoryStats(session);
+  return session;
+}
+
+/**
+ * 后日谈文档补齐缺失字段：与 ensureSessionShape 共享 messages/memory/story/stats 规范化，
+ * 但不引入 source / parentSaveId 等会话专属字段（后日谈是临时分支）。
+ */
+export function ensureAfterstoryShape(afterstory) {
+  if (!afterstory || typeof afterstory !== 'object') return afterstory;
+  if (!Array.isArray(afterstory.messages)) afterstory.messages = [];
+  ensureMemoryStoryStats(afterstory);
+  return afterstory;
+}
+
+function ensureMemoryStoryStats(session) {
   if (!session.memory || typeof session.memory !== 'object') {
     session.memory = createDefaultMemory();
   } else {

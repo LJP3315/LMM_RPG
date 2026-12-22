@@ -407,6 +407,40 @@ export function createFilePlayerStore({ dataDir, logger = console, fs: fsModule 
       return summaries;
     },
 
+    /**
+     * 列出所有玩家目录下的后日谈文件（不解析内容，包含损坏文件）。
+     * 供 TTL 清理任务使用；listAfterstory 会跳过损坏文件，不适用于清理。
+     */
+    async listAllAfterstory() {
+      const playersDir = path.join(rootDir, 'players');
+      let entries;
+      try {
+        entries = await fsp.readdir(playersDir, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === 'ENOENT') return [];
+        throw toReadError(error, playersDir, 'unknown');
+      }
+      const results = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !isPlayerId(entry.name)) continue;
+        const playerId = entry.name;
+        let ids;
+        try {
+          ids = await listJsonIds(afterstoryDir(playerId), playerId);
+        } catch (error) {
+          logger.warn?.('[store] skip unreadable afterstory directory during cleanup', {
+            file: redactPath(afterstoryDir(playerId), playerId),
+            code: error?.code ?? 'UNKNOWN',
+          });
+          continue;
+        }
+        for (const id of ids) {
+          if (isAfterstoryId(id)) results.push({ playerId, id });
+        }
+      }
+      return results;
+    },
+
     async deletePlayer(playerId) {
       assertPlayerId(playerId);
       return withPlayerLock(playerId, async () => {
@@ -587,6 +621,16 @@ export function createMemoryPlayerStore() {
       }
       summaries.sort((a, b) => String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? '')));
       return summaries;
+    },
+
+    async listAllAfterstory() {
+      const results = [];
+      for (const [playerId, state] of players) {
+        for (const id of state.afterstory.keys()) {
+          if (isAfterstoryId(id)) results.push({ playerId, id });
+        }
+      }
+      return results;
     },
 
     async deletePlayer(playerId) {

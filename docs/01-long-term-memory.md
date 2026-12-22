@@ -617,7 +617,7 @@ POST /api/sessions/:sessionId/memory/extract
 - [x] 聊天链路：回合计数、异步抽取、归档前 flush（结局前的 flush 在 Phase 3 判定结局时调用同一个 `flushBeforeArchive`）
 - [x] 前端 `api/memory.js`、`MemoryPanel.vue`
 - [x] 对话页入口与确认弹窗
-- [ ] 后日谈记忆隔离：资源前缀识别、只写临时文件、在途抽取保护（与 Phase 3.5 一起完成）
+- [x] 后日谈记忆隔离：资源前缀识别、只写临时文件、在途抽取保护（Phase 3.5 已完成）
 - [x] 测试与 README 更新
 
 ---
@@ -759,5 +759,5 @@ POST /api/sessions/:sessionId/memory/extract
 | §10.2 / §10.3 删除与清空 | `ended` / `archived` 会话也可查看、忘记单条、清空，不返回 409；只有手动抽取对非 active 返回 409 `SESSION_ENDED` / `SESSION_ARCHIVED` | 隐私管理优先，方便结局后清理 |
 | §10.2 删除单条 | 状态置为 `forgotten`（不物理删除），`updatedAt` 更新；视图与 Prompt 都不再包含 | 保留审计痕迹，导入/导出与淘汰逻辑一致 |
 | §13 失败日志 | 连续失败 ≥ 3 次后日志级别由 `error` 降为 `warn`；日志只含 `{ code, trigger, consecutiveFailures, kind, upstreamStatus, upstreamCode }` | 避免刷屏，且不输出记忆内容、对话正文、原始上游错误与密钥 |
-| §10.5 前端记忆面板 | 额外提供「清空记忆」按钮、空状态引导与「重新加载」；`readOnly` 时禁用抽取但保留忘记/清空；`mode='afterstory'` 的接口分支已实现但页面尚未挂载 | 后日谈页面随 Phase 3.5 接入 |
-| 后日谈记忆隔离 | 未实现；`MEMORY_ENABLED` 仅作用于主会话，后日谈记忆接口尚不存在 | 与 Phase 3.5 一起完成 |
+| §10.5 前端记忆面板 | 额外提供「清空记忆」按钮、空状态引导与「重新加载」；`readOnly` 时禁用抽取但保留忘记/清空；`mode='afterstory'` 的接口分支已实现，Phase 3.5 起在后日谈页面挂载（标题「TA 记得的你 · 仅本次后日谈有效」） | 后日谈页面随 Phase 3.5 接入 |
+| 后日谈记忆隔离 | Phase 3.5 已实现：`aft_` 资源前缀识别、抽取/删除/清空只写后日谈临时文件、在途抽取保护；前端 `MemoryPanel` 以 `mode="afterstory"` 挂载在后日谈页面 | 见 [04-afterstory.md](04-afterstory.md) 第 16–17 节 |

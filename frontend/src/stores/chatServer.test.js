@@ -452,6 +452,7 @@ describe('initServer', () => {
     await expect(store.initServer()).resolves.toBe(true);
     expect(migrateLocal).not.toHaveBeenCalled();
 
+    memory.removeItem(MIGRATED_AT_KEY);
     memory.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -461,6 +462,38 @@ describe('initServer', () => {
     );
     fetchPlayer.mockResolvedValue(makePlayer({ migration: { localImportedAt: null } }));
     store = setupStore();
+    await expect(store.initServer()).resolves.toBe(true);
+    expect(migrateLocal).not.toHaveBeenCalled();
+    expect(typeof memory.getItem(MIGRATED_AT_KEY)).toBe('string');
+  });
+
+  it('does not re-import server-cached conversations after a reload', async () => {
+    fetchPlayer.mockResolvedValue(makePlayer({ migration: { localImportedAt: null } }));
+    let store = setupStore();
+    await expect(store.initServer()).resolves.toBe(true);
+    expect(migrateLocal).not.toHaveBeenCalled();
+    expect(typeof memory.getItem(MIGRATED_AT_KEY)).toBe('string');
+
+    // 首屏缓存里已有服务端会话内容，再次初始化时不应被当作旧版本地对话迁移
+    store.conversations.zhixia.messages.push({
+      id: 'u1',
+      role: 'user',
+      content: '服务端缓存消息',
+      createdAt: Date.now(),
+    });
+    store._persist();
+    migrateLocal.mockClear();
+    store = setupStore();
+    await expect(store.initServer()).resolves.toBe(true);
+    expect(migrateLocal).not.toHaveBeenCalled();
+  });
+
+  it('skips migration when the local handled marker exists even if server record is empty', async () => {
+    seedStoredConversations();
+    memory.setItem(MIGRATED_AT_KEY, '2026-12-01T00:00:00.000Z');
+    fetchPlayer.mockResolvedValue(makePlayer({ migration: { localImportedAt: null } }));
+    const store = setupStore();
+
     await expect(store.initServer()).resolves.toBe(true);
     expect(migrateLocal).not.toHaveBeenCalled();
   });

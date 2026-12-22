@@ -479,7 +479,7 @@ stateDiagram-v2
 | `zhixia.ending.rain_clear` | 雨停之后 | 雨停之后，你们约好了下周六一起去旧书店。知夏已经把那封信寄了出去，也终于愿意主动说出自己的心事；她依然有些害羞，但不再把话都藏在心里。 |
 | `zhixia.ending.unsent_letter` | 未寄出的信 | 信已经寄出，雨季也快结束了，但你们还没有把彼此的心意说透。知夏仍然温和、习惯倾听，面对你时会有一点点躲闪和不确定；你们是可以一起在图书馆安静坐一会儿的朋友，关系停在一个还没往前迈步的位置。 |
 | `baiye.ending.first_light` | 天亮之前 | 天亮之前，你们约好了以后按时吃饭、按时睡觉。白夜依然说话简短、不擅长表达关心，但会笨拙地遵守约定，偶尔主动问你有没有好好休息；你们彼此信任，可以自然地互相提醒照顾自己。 |
-| `baiye.ending.null_pointer` | 空指针 | 那个 bug 修好了，天也亮了，但你们没有约好以后的事。白夜还是那副理性、寡言的样子，习惯用“随你”掩饰关心；你们是一起熬过夜的熟人，他会记得你说过的话，却不太会主动靠近。 |
+| `baiye.ending.null_pointer` | 空指针 | 那个 bug 修好了，天也亮了，但你们没有约好以后的事。白夜还是那副理性、寡言的样子，习惯用“随你”掩饰关心；你们是一起熬过夜的熟人，她会记得你说过的话，却不太会主动靠近。 |
 | `natsume.ending.after_rain` | 雨后的彩虹 | 暴雨过后，你们一起淋着雨跑过一段路，也约好了下一次出发。夏目依旧行动力满满、说话直率，但现在会先认真问你想去哪里、想怎么过周末；你们彼此信任，可以随时约着出门。 |
 | `natsume.ending.next_time` | 下次一定 | 周末的计划被暴雨打乱，你们还是见了面，只是没有约好下一次。夏目依然乐观、话多，分开时笑着说“下次一定”，却没有真的定下时间；你们是玩得来的朋友，关系轻松但还没有确定。 |
 
@@ -833,23 +833,26 @@ actions：
 9. 删除源会话后，后日谈文件一并消失；
 10. 移动端宽度下横幅、输入框、返回按钮可用。
 
+**走查记录（2026-12-22，Phase 4，隔离环境）：**使用独立临时 `DATA_DIR`、隔离后端端口与 Vite 端口、临时 Chrome 配置完成全部 10 步，未触碰真实 `backend/data/`。结果：1–6、8–10 步全部通过；第 7 步按验收允许的替代路径验证——再次从同一源结局进入后新临时文件生成、旧临时文件被删除且仅保留一个分支，TTL 过期清理由自动化测试覆盖。走查期间发现并修复两处前端问题：刷新时服务端首屏缓存被误当作旧数据再次迁移（`frontend/src/stores/chat.js`，补充 `echoes.migratedAt.v1` 本地标记判断）、从后日谈返回结局时目的地被 `store.leave()` 清空导致跳到选角页（`frontend/src/views/AfterstoryView.vue`，先解析目的地再执行离开），均已补充对应测试。
+
 ---
 
 ## 14. 实施清单（Phase 3.5）
 
-- [ ] `backend/src/services/afterstoryService.js`：创建、读取、分页、删除、TTL 清理、级联删除
-- [ ] `backend/src/routes/afterstory.js`：`POST /api/sessions/:id/afterstory` 与 `/api/afterstory/*` 路由
+- [x] `backend/src/services/afterstoryService.js`：创建、读取、分页、删除、TTL 清理、级联删除
+- [x] `backend/src/routes/afterstory.js`：`POST /api/sessions/:id/afterstory` 与 `/api/afterstory/*` 路由
 - [x] `playerStore`：`readAfterstory` / `writeAfterstory` / `deleteAfterstory` / `deleteAfterstoryBySource` / `listAfterstory` 文件与内存实现（Phase 0 已完成）
-- [ ] 聊天链路：识别 `aft_` 资源、跳过剧情判定、`done.afterstory`、冻结 `state`、落库前存在性检查（Phase 0 已在入参校验中识别 `aft_` 前缀，并返回 `404 AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`；后日谈聊天流程待 Phase 3.5）
-- [ ] 记忆服务：支持 afterstory 资源前缀，抽取/删除/清空只写临时文件，在途抽取保护
+- [x] 聊天链路：识别 `aft_` 资源、跳过剧情判定、`done.afterstory`、冻结 `state`、落库前存在性检查（`backend/src/routes/chat.js` 的 `handleAfterstoryChat` / `handleAfterstoryStream`）
+- [x] 记忆服务：支持 afterstory 资源前缀，抽取/删除/清空只写临时文件，在途抽取保护
 - [x] 存档服务：拒绝后日谈 ID，返回 `409 AFTERSTORY_READONLY`（Phase 1 已完成）
 - [x] `promptBuilder`：`【后日谈】` 段与预算、结局 `afterstoryPrompt` 读取（Phase 0 已完成渲染与预算；Phase 3 已为全部 6 个结局补齐 `afterstoryPrompt` 并纳入校验）
 - [x] 剧情配置：6 个结局补充 `afterstoryPrompt`，校验与测试（Phase 3 已完成：`backend/src/story/{metadata,zhixia,baiye,natsume}.js`、`schema.js` 必填校验、`storySchema.test.js`）
-- [x] 删除会话/玩家时级联删除后日谈；启动与定时 TTL 清理（会话删除级联与删除玩家目录已随 Phase 0 完成；启动与定时 TTL 清理待 Phase 3.5）
-- [ ] 前端：`api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与离开守卫（Phase 0 已预留 `api/afterstory.js` 请求封装，页面与 store 待 Phase 3.5）
-- [ ] 前端：结局画面「后日谈」按钮、后日谈横幅、冻结状态侧栏、记忆面板后日谈模式
-- [ ] 配置项与 README 更新（Phase 0 已加入 `AFTERSTORY_ENABLED` / `MAX_AFTERSTORY_MESSAGES` / `AFTERSTORY_TTL_HOURS`；其余配置与 README 更新待 Phase 3.5）
-- [ ] 后端单元/接口测试、前端测试、手工验收
+- [x] 删除会话/玩家时级联删除后日谈；启动与定时 TTL 清理（`app.js` 启动 `startCleanupScheduler()`，间隔 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES`）
+- [x] 前端：`api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与离开守卫
+- [x] 前端：结局画面「后日谈」按钮、后日谈横幅、冻结状态侧栏、记忆面板后日谈模式
+- [x] 配置项与 README 更新
+- [x] 后端单元/接口测试、前端测试（`backend/test/afterstory.test.js`、`frontend/src/{api,stores}/afterstory.test.js`、`frontend/src/views/AfterstoryView.test.js`）
+- [x] 手工验收（§13.4 浏览器走查，2026-12-22 全部 10 步通过）
 
 ---
 
@@ -864,7 +867,7 @@ actions：
 
 ## 16. 实现备注（Phase 0 / Phase 1 预置，Phase 3 补充）
 
-> 状态：后日谈本体（`afterstoryService.js`、路由、前端页面、TTL 清理、记忆隔离）留待 Phase 3.5。Phase 0（会话底座）与 Phase 1（存档系统）已完成以下“地基”，Phase 3 已补齐 6 个结局的 `afterstoryPrompt` 配置与校验，并在结局画面预置「后日谈」入口（调用 `createAfterstory`，当前后端返回 404 时提示「后日谈暂未开启，敬请期待。」）；后续实现直接复用，不要重复造轮子。
+> 状态：Phase 3.5 已完成，Phase 4 已完成 §13.4 的 10 步浏览器走查。后日谈本体（`afterstoryService.js`、`routes/afterstory.js`、聊天链路 `aft_` 分支、记忆隔离、TTL 清理、前端 `stores/afterstory.js` / `AfterstoryView.vue` / 路由与离开守卫）已实现并通过自动化测试；以下保留 Phase 0（会话底座）与 Phase 1（存档系统）预置的“地基”说明，以及 Phase 3 补齐的 `afterstoryPrompt` 配置与结局画面入口。
 
 ### 16.1 存储层（Phase 0 已完成）
 
@@ -899,7 +902,7 @@ actions：
 - `backend/src/routes/chat.js` `handleSessionChat`：`isAfterstory` 为真时：
   - `AFTERSTORY_ENABLED=false` → `404 AFTERSTORY_DISABLED`（“后日谈功能暂未开启。”）；
   - 否则 → `404 AFTERSTORY_NOT_FOUND`（“后日谈不存在或尚未开启。”）。
-  - 即 Phase 3.5 之前 `aft_` 会话不会被当作普通会话读写；Phase 3.5 将在此分支接入真正的后日谈聊天（跳过剧情判定、`done.afterstory`、冻结 `state` 等）。
+  - 即 Phase 3.5 之前 `aft_` 会话不会被当作普通会话读写；Phase 3.5 已在此分支接入真正的后日谈聊天（跳过剧情判定、`done.afterstory`、冻结 `state` 等）。
 
 ### 16.4 Prompt 渲染（Phase 0 已完成）
 
@@ -915,13 +918,16 @@ actions：
   - `buildPrompt({ character, session, currentMessageId, excludeMessageIds, mode: 'afterstory', ending, now })` 返回 `{ systemPrompt, history, message }`，历史窗口逻辑与普通模式一致（排除 greeting 与指定 ID，最多 40 条 / 12000 字符）。
 - 记忆段 `renderMemorySection` 在后日谈模式下复用同一套规则（active 且 confidence ≥ 0.6，预算 800 字），Phase 3.5 只需传入后日谈临时文件里的 `memory` 副本即可实现隔离。
 
-### 16.5 配置与前端预留
+### 16.5 配置与前端（Phase 3.5 已完成）
 
-- `backend/src/config/limits.js`：`MAX_AFTERSTORY_MESSAGES = 200`、`AFTERSTORY_TTL_HOURS = 24`；
-- `backend/src/config/env.js`：`afterstoryEnabled`（`AFTERSTORY_ENABLED`，默认 `true`）、`maxAfterstoryMessages`（`MAX_AFTERSTORY_MESSAGES`）、`afterstoryTtlHours`（`AFTERSTORY_TTL_HOURS`）；
-- `backend/.env.example` 已列出以上三个变量；
-- `frontend/src/api/afterstory.js`：已按 §9.1 预留请求封装 `createAfterstory` / `getAfterstory` / `getAfterstoryMessages` / `deleteAfterstory` / `getAfterstoryMemory` / `clearAfterstoryMemory` / `deleteAfterstoryMemoryFact` / `extractAfterstoryMemory`，当前无任何页面或 store 调用。
-- 尚未实现：`afterstoryService.js`、`routes/afterstory.js`、`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`、`AFTERSTORY_PROMPT_BUDGET_CHARS`、记忆服务的 `aft_` 前缀支持、前端 `stores/afterstory.js` / `AfterstoryView.vue` / 路由与守卫 / 后日谈横幅（结局画面 `EndingOverlay.vue` 的「后日谈」按钮已预置，当前仅提示暂未开启）。
+- `backend/src/config/limits.js`：`MAX_AFTERSTORY_MESSAGES = 200`、`AFTERSTORY_TTL_HOURS = 24`、`AFTERSTORY_CLEANUP_INTERVAL_MINUTES = 60`、`AFTERSTORY_PROMPT_BUDGET = 600`；
+- `backend/src/config/env.js`：`afterstoryEnabled`（`AFTERSTORY_ENABLED`，默认 `true`）、`maxAfterstoryMessages`（`MAX_AFTERSTORY_MESSAGES`）、`afterstoryTtlHours`（`AFTERSTORY_TTL_HOURS`）、`afterstoryCleanupIntervalMinutes`（`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`）、`afterstoryPromptBudgetChars`（`AFTERSTORY_PROMPT_BUDGET_CHARS`）；
+- 根目录 `.env.example` 与 `backend/.env.example` 已列出以上五个变量；
+- `backend/src/app.js`：创建 `afterstoryService` 并挂载 `/api/sessions` 进入路由与 `/api/afterstory` 路由，启动时调用 `startCleanupScheduler()`（定时器 `unref`），将 `afterstoryPromptBudgetChars` 传入聊天链路；
+- `frontend/src/api/afterstory.js`：按 §9.1 提供 `createAfterstory` / `getAfterstory` / `getAfterstoryMessages` / `deleteAfterstory` / `getAfterstoryMemory` / `clearAfterstoryMemory` / `deleteAfterstoryMemoryFact` / `extractAfterstoryMemory`；
+- `frontend/src/stores/afterstory.js`：独立 Pinia store（与 `useChatStore` 隔离），实现 `enter` / `hydrate` / `leave` / `send` / `stop` / `retry` / `loadOlder` / `refreshMemory` / `forgetFact` / `clearMemory` / `extractMemory` 与 sessionStorage 返回线索；
+- `frontend/src/views/AfterstoryView.vue`：后日谈横幅、冻结状态侧栏、消息区、上限锁定、离开确认与 `onBeforeRouteLeave` 守卫、记忆面板 `mode="afterstory"`；
+- `frontend/src/router/index.js`：`/afterstory/:afterstoryId`（`name: 'afterstory'`、`requiresPlayer: true`）；`frontend/src/views/ChatView.vue`：结局画面「后日谈」按钮调用 `afterstoryStore.enter(sid)` 并跳转，`?session=` 查询用于从后日谈返回源结局会话。
 
 ---
 
@@ -931,9 +937,12 @@ actions：
 | --- | --- | --- |
 | `afterstoryId` 必须匹配 `^aft_[0-9a-f-]{36}$` | `AFTERSTORY_ID_PATTERN = /^aft_[a-z0-9-]{8,64}$/` | 与 `sav_` / `sess_` / `msg_` 等 ID 校验风格一致；`generateAfterstoryId()` 生成 `aft_<uuid>` |
 | 结局配置必填 `afterstoryPrompt` | 已在 `metadata.js` 与三个角色配置中为全部 6 个结局补齐，并由 `schema.js` 强制校验（非空、≤ 300 字）；`renderAfterstorySection` 仍按 `afterstoryPrompt ?? epilogue ?? summary` 回退 | 回退仅作为兜底 |
-| 后日谈 Prompt 预算配置项 `AFTERSTORY_PROMPT_BUDGET_CHARS`（默认 600，含 `【后日谈】` + `【后日谈规则】`） | 暂复用 `LIMITS.STORY_PROMPT_BUDGET = 600`，预算只约束 `【后日谈】` 段（含标题），`AFTERSTORY_RULES` 与 `AFTERSTORY_OUTPUT_RULES` 作为固定规则不计入预算 | 预算数值一致；`afterstoryPrompt` 上限 300 字、注记最多 3 条，规则文本为常量；Phase 3.5 如需单独调整再新增配置 |
+| 后日谈 Prompt 预算配置项 `AFTERSTORY_PROMPT_BUDGET_CHARS`（默认 600，含 `【后日谈】` + `【后日谈规则】`） | Phase 3.5 已新增 `AFTERSTORY_PROMPT_BUDGET_CHARS`（`env.js` 范围 100–5000，默认 600，对应 `LIMITS.AFTERSTORY_PROMPT_BUDGET`）并经 `afterstoryOptions.budget` 传入 `buildSystemPrompt`；预算仍只约束 `【后日谈】` 段（含标题），`AFTERSTORY_RULES` 与 `AFTERSTORY_OUTPUT_RULES` 作为固定规则不计入预算 | 预算数值与设计一致；`afterstoryPrompt` 上限 300 字、注记最多 3 条，规则文本为常量 |
 | `AFTERSTORY_RULES` 为设计中的规则文案 | 已按 §6.2 实现为四条 `【后日谈规则】` + `AFTERSTORY_OUTPUT_RULES`（后者不提及“后日谈”一词，避免模型复述） | 见 `promptBuilder.js` |
-| 配置项 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` | 尚未加入 `env.js` / `.env.example` | 随 TTL 清理在 Phase 3.5 实现 |
-| `POST /api/chat` 对 `aft_` 资源走同一 SSE 链路 | 当前仅识别 `aft_` 并返回 `404 AFTERSTORY_NOT_FOUND`（或 `AFTERSTORY_DISABLED`） | Phase 3.5 接入真实后日谈分支 |
+| 配置项 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` | 已加入 `limits.js`（默认 60）、`env.js` 与 `.env.example`；`app.js` 启动定时清理并在进程退出/测试关闭时停止 | 默认值与设计一致 |
+| `POST /api/chat` 对 `aft_` 资源走同一 SSE 链路 | 已接入 `handleAfterstoryChat` / `handleAfterstoryStream`：跳过剧情判定、`done.afterstory === true`、`done.story = []`、`done.state = buildFrozenState(afterstory)`，落库前检查临时文件是否存在 | 与 §3.3 / §13.2 一致 |
 | `playerStore` 后日谈方法 | 已实现，且 `deleteSession` 自动级联 `deleteAfterstoryBySource`；`listAfterstory` 返回 `{ id, sourceSessionId, updatedAt }` | 供 TTL 清理与测试使用 |
-| 前端 `api/afterstory.js` | 已预留请求封装，但无 store / 页面 / 路由调用 | 接口路径与 §9.1 一致 |
+| 前端 `api/afterstory.js` | 已由 `stores/afterstory.js`、`AfterstoryView.vue` 与 `MemoryPanel.vue`（afterstory 模式）调用 | 接口路径与 §9.1 一致 |
+| 损坏的后日谈临时文件 | `afterstoryService` 读取时返回 `500` 级 `AFTERSTORY_CORRUPTED`；TTL 清理跳过损坏文件并记录警告（`AFTERSTORY_CLEANUP_CORRUPTED` / `AFTERSTORY_CLEANUP_FAILED`） | 日志仅含脱敏路径与错误码，不含消息/记忆内容 |
+| 移动端「顶部横幅固定在输入框上方」 | 桌面隐藏移动横幅；`≤960px` 时隐藏顶部横幅，改为在 `.dialogue__body` 内输入框正上方渲染 `.afterstory-banner--mobile`（随对话面板常驻可见） | 满足 §9.3 移动端可用性要求 |
+| 前端测试形态 | `vitest` 运行在 `node` 环境（未引入 jsdom / `@vue/test-utils`）：API 请求封装与 store 行为用单元测试覆盖，`AfterstoryView.vue` / `ChatView.vue` / 路由用源码契约测试覆盖（横幅、禁用按钮、离开守卫、上限文案、404 文案、路由注册、结局入口接线） | §13.3 的交互项通过 store 单测 + 源码契约覆盖；§13.4 的 10 步浏览器走查已于 2026-12-22 在隔离环境全部通过（见 §13.4 走查记录） |

@@ -693,7 +693,7 @@ backend/data/
 
 ### 10.1 触发时机
 
-前端拿到 playerId 后，`GET /api/player` 返回 `migration.localImportedAt === null`，且 `localStorage` 中存在 `echoes.conversations.v1`，则调用一次迁移接口。迁移成功后写入 `echoes.migratedAt.v1`，服务端也记录时间，双保险。
+前端拿到 playerId 后，若本地尚无 `echoes.migratedAt.v1` 处理标记、`GET /api/player` 返回 `migration.localImportedAt === null`，且 `localStorage` 中存在带消息的 `echoes.conversations.v1`，则调用一次迁移接口。迁移成功后写入 `echoes.migratedAt.v1`，服务端也记录时间，双保险。无旧数据、服务端已有迁移记录或本机已处理过时同样写入本地标记，避免服务端模式下作为首屏缓存保留的 `echoes.conversations.v1` 在后续启动时被误判为旧数据重复导入。
 
 ### 10.2 接口
 
@@ -907,7 +907,7 @@ X-Player-Id: <uuid>
 
 - `POST /api/migrate/local`（`backend/src/services/migrationService.js`）：请求体 `{ version: 1, conversations: { [characterId]: { messages, lastActiveTime } } }`，使用独立的 2 MB body 解析器。每个玩家只迁移一次：索引 `migration.localImportedAt` 记录完成时间，重复调用返回 `{ alreadyImported: true, importedAt }`，不重复导入。
 - 迁移规则：只为有非问候消息的角色创建会话；该角色已有 `active` 会话、未知角色、槽位非法、会话数达上限时跳过并计入 `skipped`；消息仅保留 `user` / `assistant` 角色、内容截断到 2000 字、空内容丢弃；`isGreeting` 标记为 `kind: 'greeting'`，`stopped` 标记为 `interrupted: true`；超过 1000 条时保留最后 1000 条；`createdAt` 取首条消息时间，`updatedAt` 优先取合法 `lastActiveTime`；`source: 'local-import'`，标题 `与<角色名>的故事`。返回 `{ imported, skipped, sessions }`。
-- 前端在 `chatStore` 初始化时（`_maybeMigrateLocal`）读取 `localStorage["echoes.conversations.v1"]`，在服务端 `migration.localImportedAt === null` 且存在旧数据时自动调用迁移，成功后写入 `echoes.migratedAt.v1`；旧 key 保留不删除；迁移失败时显示合并后的本地模式警告并在下次进入时重试。
+- 前端在 `chatStore` 初始化时（`_maybeMigrateLocal`）读取 `localStorage["echoes.conversations.v1"]`：若服务端 `migration.localImportedAt` 非空或本机已有 `echoes.migratedAt.v1` 标记则跳过（服务端已记录但本地缺标记时补写标记）；否则在存在含消息的旧数据时自动调用迁移，成功后写入 `echoes.migratedAt.v1`；无旧数据时也写入标记，避免服务端首屏缓存（同样保存在 `echoes.conversations.v1`）被当作旧数据重复导入；旧 key 保留不删除；迁移失败时显示合并后的本地模式警告并在下次进入时重试。
 
 ### 15.6 配置项
 
@@ -927,7 +927,7 @@ X-Player-Id: <uuid>
 2. 会话达到 1000 条时拒绝继续并返回 `409 SESSION_FULL`；
 3. 未提供独立会话列表页，历史会话在档案页查看；
 4. 迁移不在服务端保留原始 `localStorage` 备份（客户端保留旧 key）；
-5. 后日谈入口留待 Phase 3.5。
+5. 后日谈入口已在 Phase 3.5 接入（见 [04-afterstory.md](04-afterstory.md) 第 16–17 节）。
 
 ---
 

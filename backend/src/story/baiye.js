@@ -37,9 +37,9 @@ const baiyeStory = {
         maxAffinity: 80,
       },
       keywords: ['熬夜', '又熬夜', '没睡', '凌晨', '几点睡'],
-      judgeIntent: '玩家问起白夜是不是又熬夜了，或注意到他连续熬夜、没有休息。',
+      judgeIntent: '玩家问起白夜是不是又熬夜了，或注意到她连续熬夜、没有休息。',
       narration:
-        '白夜敲键盘的手停了一下，屏幕的冷光照在他眼下淡淡的青黑上。“……差一点。就快弄完了。”',
+        '白夜敲键盘的手停了一下，屏幕的冷光照在她眼下淡淡的青黑上。“……差一点。就快弄完了。”',
       effects: [
         { type: 'affinity', delta: 8 },
         { type: 'setFlag', key: 'noticedStayingUp', value: true },
@@ -64,9 +64,9 @@ const baiyeStory = {
         flags: { noticedStayingUp: true },
       },
       keywords: ['帮你看看', '一起看', '看看代码', '帮你找', '我来看看'],
-      judgeIntent: '玩家提出帮白夜一起看看代码、找出那个 bug，或让他把报错讲给自己听。',
+      judgeIntent: '玩家提出帮白夜一起看看代码、找出那个 bug，或让她把报错讲给自己听。',
       narration:
-        '你把椅子拉到他旁边。白夜犹豫了一下，还是把屏幕转了过来，手指点在最后一行红色的报错上。',
+        '你把椅子拉到白夜旁边。白夜犹豫了一下，还是把屏幕转了过来，手指点在最后一行红色的报错上。',
       effects: [
         { type: 'affinity', delta: 12 },
         { type: 'setFlag', key: 'lookedTogether', value: true },
@@ -88,7 +88,7 @@ const baiyeStory = {
         minUserTurnsInChapter: 2,
       },
       keywords: ['天台', '日出', '看日出', '出去走走'],
-      judgeIntent: '玩家提议和白夜去天台看日出，或拉他离开电脑出去透透气。',
+      judgeIntent: '玩家提议和白夜去天台看日出，或拉她离开电脑出去透透气。',
       narration: '白夜看了一眼窗外还没亮透的天，沉默片刻，合上了电脑。“……行。就一会儿。”',
       effects: [
         { type: 'affinity', delta: 15 },
@@ -112,7 +112,7 @@ const baiyeStory = {
         minUserTurnsInChapter: 4,
       },
       keywords: ['按时吃饭', '按时睡觉', '早点睡', '照顾好自己', '约好'],
-      judgeIntent: '玩家和白夜约定以后按时吃饭、按时睡觉，或认真叮嘱他照顾好自己。',
+      judgeIntent: '玩家和白夜约定以后按时吃饭、按时睡觉，或认真叮嘱她照顾好自己。',
       narration: '白夜别开视线，耳根有点红。“……知道了。你也一样，别光说我。”',
       effects: [
         { type: 'affinity', delta: 10 },
@@ -130,7 +130,7 @@ const baiyeStory = {
       id: 'baiye.quest.bug',
       chapterId: 'baiye-ch1',
       title: '最后一行报错',
-      description: '陪白夜一起找出那个卡了三天的 bug，也让他愿意停下来歇一会儿。',
+      description: '陪白夜一起找出那个卡了三天的 bug，也让她愿意停下来歇一会儿。',
       completeConditions: {
         flags: { lookedTogether: true },
       },
@@ -141,7 +141,7 @@ const baiyeStory = {
           { type: 'setFlag', key: 'bugFixed', value: true },
           {
             type: 'note',
-            text: 'bug 修好了。你说问题不是代码，而是他根本不想停下来。',
+            text: 'bug 修好了。你说问题不是代码，而是她根本不想停下来。',
             ttlTurns: 15,
           },
           { type: 'advanceChapter', chapterId: 'baiye-ch2' },
@@ -164,9 +164,9 @@ const baiyeStory = {
       summary: '笨拙的关心得到了回应。',
       epilogue:
         '天边泛起一点灰蓝色的时候，白夜终于合上了电脑。\n\n' +
-        '“以后……到点就吃饭。”他有些别扭地念出你们的约定，耳根微微发红，“你也一样，别光说我。”\n\n' +
-        '他起身去拉开窗帘，晨光落进来，照在空了的咖啡杯和终于安静下来的屏幕上。\n\n' +
-        '这一次，他没有再熬到天亮。',
+        '“以后……到点就吃饭。”她有些别扭地念出你们的约定，耳根微微发红，“你也一样，别光说我。”\n\n' +
+        '她起身去拉开窗帘，晨光落进来，照在空了的咖啡杯和终于安静下来的屏幕上。\n\n' +
+        '这一次，她没有再熬到天亮。',
       afterstoryPrompt:
         '天亮之前，你们约好了以后按时吃饭、按时睡觉。白夜依然说话简短、不擅长表达关心，但会笨拙地遵守约定，偶尔主动问你有没有好好休息；你们彼此信任，可以自然地互相提醒照顾自己。',
     },
@@ -181,14 +181,14 @@ const baiyeStory = {
         flags: { restPromise: false },
       },
       judgeIntent: null,
-      summary: '天亮了，他仍然只会说“随你”。',
+      summary: '天亮了，她仍然只会说“随你”。',
       epilogue:
         '屏幕上的报错消失了，窗外也已经亮了起来。\n\n' +
-        '你提醒他该去休息，白夜却只是盯着光标闪了一会儿，说：“随你。”\n\n' +
-        '他帮你把改好的文件存好，语气和平时没什么两样。那些没能说出口的话，像悬在半空的指针，指向一片空白。\n\n' +
-        '你离开的时候，他还在敲键盘。',
+        '你提醒她该去休息，白夜却只是盯着光标闪了一会儿，说：“随你。”\n\n' +
+        '她帮你把改好的文件存好，语气和平时没什么两样。那些没能说出口的话，像悬在半空的指针，指向一片空白。\n\n' +
+        '你离开的时候，她还在敲键盘。',
       afterstoryPrompt:
-        '那个 bug 修好了，天也亮了，但你们没有约好以后的事。白夜还是那副理性、寡言的样子，习惯用“随你”掩饰关心；你们是一起熬过夜的熟人，他会记得你说过的话，却不太会主动靠近。',
+        '那个 bug 修好了，天也亮了，但你们没有约好以后的事。白夜还是那副理性、寡言的样子，习惯用“随你”掩饰关心；你们是一起熬过夜的熟人，她会记得你说过的话，却不太会主动靠近。',
     },
   ],
 };

@@ -2,9 +2,9 @@
 
 一款 AI 驱动的 RPG 视觉小说 Web 应用。你可以在三位性格截然不同的同行者之间自由切换——温柔细腻的 **林知夏**、理性别扭的 **白夜**、热烈真诚的 **夏目**——和他们聊同一件事，会得到从思考方式、情绪态度到表达习惯都完全不同的回应。
 
-每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、长期记忆系统、剧情引擎、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
+每次回复都由真实的大语言模型实时生成（通过后端调用任意兼容 OpenAI Chat Completions 协议的服务），不使用任何预设的假回复。项目包含完整前端、完整后端、三位角色配置、服务端会话与存档系统、长期记忆系统、剧情引擎、结局后的后日谈临时分支、故事档案与回顾页、统一的错误处理与自动化测试，安装依赖并填入自己的 API Key 后即可运行。
 
-> **开发进度**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）与 Phase 3（剧情引擎）已实现；后日谈（Phase 3.5）目前只完成了数据结构、Prompt 渲染、存储与接口预留（6 个结局的 `afterstoryPrompt` 已在 Phase 3 补齐），具体设计见 `docs/` 目录，实现备注与差异见各设计文档末尾。
+> **开发进度**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）、Phase 3（剧情引擎）、Phase 3.5（后日谈）与 Phase 4（联调与打磨）均已完成。后日谈支持从结局画面进入临时分支续聊（冻结状态、独立临时记忆、消息上限、返回结局即丢弃、过期清理与移动端适配），设计与实现备注见 `docs/04-afterstory.md` 第 16–17 节及各设计文档末尾；课程演示流程、三 NPC 剧情台词与预期结果见 [`docs/demo-script.md`](docs/demo-script.md)。
 
 ---
 
@@ -22,6 +22,7 @@
 - [安全与错误处理](#安全与错误处理)
 - [数据与持久化](#数据与持久化)
 - [测试](#测试)
+- [演示脚本](#演示脚本)
 - [常见问题与排查](#常见问题与排查)
 - [自定义与扩展](#自定义与扩展)
 - [已知说明](#已知说明)
@@ -59,10 +60,19 @@
   - 剧情状态随会话保存，并随存档快照保存与恢复；已结束会话继续发送消息返回 `409 SESSION_ENDED`；
   - 关闭 `STORY_ENABLED=false` 后不注入剧情段落与规则、不调用判定，聊天行为与未接入剧情时一致；
   - 服务端日志只记录判定失败分类与角色 / 会话 ID，不记录对话正文、结局条件或效果；判定 Prompt 只包含候选 ID、标题与触发意图，不包含结局条件或效果。
+- **后日谈（Phase 3.5）**：
+  - 结局画面点击「后日谈 · 再聊一会儿」后，从已结束会话的结局快照深拷贝消息、记忆、剧情与统计，创建独立的临时分支文件 `afterstory/<aft_…>.json`，并进入后日谈页（`/afterstory/:afterstoryId`）；同一源会话同时只保留一个临时分支，再次进入会从结局快照重新开始；
+  - 后日谈中可正常流式聊天与使用「TA 记得的你」面板（查看、忘记单条、清空、手动抽取），Prompt 注入结局专属的 `afterstoryPrompt`（`【后日谈】` 段）、冻结的剧情注记与 `【后日谈规则】`；不执行剧情判定、不推进事件 / 任务 / 章节 / 结局，好感度与剧情日志保持定格；没有存档、导出、进入故事档案或新故事入口；
+  - 所有后日谈对话与临时记忆只写入临时文件，源结局会话、手动存档与故事档案不会被修改；返回结局后临时文件连同其中的对话与记忆一并删除，再次进入时回到结局时的记忆；
+  - 单次后日谈新增消息上限默认 200 条（`MAX_AFTERSTORY_MESSAGES`，不含从源会话复制的结局消息）；达到上限后输入框锁定并提示「本次后日谈已达上限，请返回结局。」（`409 AFTERSTORY_FULL`）；
+  - 页面顶部横幅提示「本次对话与记忆不会保留」，侧栏展示「已定格」的结局、好感度与冻结日志；点击「返回结局」会先确认，再删除临时分支并回到源会话的结局画面；移动端（≤ 960px）在输入区上方固定显示后日谈横幅与「返回结局」按钮；
+  - 刷新后可按路由与临时文件恢复后日谈并继续展示输入状态；若临时文件已过期 / 已被清理（`AFTERSTORY_NOT_FOUND`），前端依据 `sessionStorage["echoes.afterstory.v1"]` 中的返回线索提示「后日谈已结束」并回到对应会话的结局画面；
+  - 后端在启动时及每 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` 分钟清理超过 `AFTERSTORY_TTL_HOURS`（默认 24 小时）未更新的临时文件，并删除损坏文件（跳过正在生成的）；清理日志只记录玩家 ID 前 8 位、后日谈 ID 与错误码；
+  - `AFTERSTORY_ENABLED=false` 时隐藏结局画面入口，后日谈接口与 `aft_` 聊天请求统一返回 `404 AFTERSTORY_DISABLED`。
 - **故事档案页（`/archive`）**：按角色筛选，分组展示手动存档、自动备份与历史会话；支持回顾（打开只读回顾页）、读档、导出单份存档、导出全部手动存档、导入存档与删除；空状态与加载失败均有对应提示与重试。
 - **回顾页（`/archive/sessions/:id`、`/archive/saves/:id`）**：分页加载历史消息（每页 50 条，向上滚动或点击加载更早的消息），展示存档备注与「那时 TA 记得的你」记忆列表；侧栏显示章节、好感度、当前任务、已完成任务、结局与剧情事件记录，剧情卡片同步合并进消息时间线；会话回顾页可对进行中的会话点击「继续」，存档回顾页可直接读档、另存为存档或删除。
 - **导出与导入**：单份存档导出为 `echoes.save` 格式、全部手动存档导出为 `echoes.saves` 格式（JSON 文件，`formatVersion: 1`，文件名形如 `echoes-save-zhixia-20261221-213000.json` / `echoes-saves-20261221-213000.json`）；导入前在本地预检并弹出预览（显示存档数量与名称），确认后作为新的手动存档保存，所有 ID 重新生成，不影响现有存档；导入文件上限 2 MB、单次最多 20 份。
-- **旧版本地对话迁移**：首次连接服务端时，若服务端尚未记录迁移且浏览器中仍保留旧版 `localStorage["echoes.conversations.v1"]` 对话，会自动调用一次 `POST /api/migrate/local`，把每个角色的旧对话导入为 `local-import` 来源的会话；迁移失败时回退本地模式并保留旧数据，稍后重试。
+- **旧版本地对话迁移**：首次连接服务端时，若本机尚无 `echoes.migratedAt.v1` 处理标记、服务端尚未记录迁移且浏览器中仍保留带消息的旧版 `localStorage["echoes.conversations.v1"]` 对话，会自动调用一次 `POST /api/migrate/local`，把每个角色的旧对话导入为 `local-import` 来源的会话；无旧数据、服务端已有迁移记录或迁移成功后都会写入本地标记，避免把服务端模式下作为首屏缓存保留的 `echoes.conversations.v1` 再次当作旧数据导入；迁移失败时回退本地模式并保留旧数据，稍后重试。
 - **本地模式降级**：后端不可用（未启动或版本过旧）时，前端自动回退到 `localStorage` 本地模式并提示「当前为本地模式，剧情与云端存档不可用」；本地模式下对话仍可使用，但存档、故事档案、长期记忆面板与迁移不可用。
 - **角色隔离**：三位角色各自拥有独立的 System Prompt、进行中的会话、历史会话、存档与输入草稿；与林知夏的对话绝不会出现在白夜的上下文里。
 - **失败重试**：网络异常、模型超时、上游繁忙等可重试错误会在对话中显示「回应没能送达」卡片，点击「重试」不会重复发送玩家消息（会话模式通过 `clientMessageId` 幂等重试）；不可重试的错误（如密钥失效）不显示重试按钮；生成中途点击「停止」时，已展示的部分回复会作为带「已停止」标记的消息保存，重试时会替换这条半截回复。
@@ -153,9 +163,6 @@ npm run dev
 | `MAX_SESSION_MESSAGES` | `1000` | 单个会话的消息数上限（含问候语），范围 10–10000。达到上限后需开启新会话或读档。 |
 | `SESSION_TITLE_MAX_LENGTH` | `40` | 会话标题最大长度，范围 1–200。存档名称上限固定为 40，不受此变量影响。 |
 | `MIGRATION_BODY_LIMIT` | `2mb` | 旧版本地对话迁移接口 `POST /api/migrate/local` 的请求体上限。 |
-| `AFTERSTORY_ENABLED` | `true` | 后日谈功能开关（Phase 3.5 实现）。目前仅影响带 `aft_` 前缀会话 ID 的聊天请求返回 `AFTERSTORY_DISABLED` 还是 `AFTERSTORY_NOT_FOUND`。 |
-| `MAX_AFTERSTORY_MESSAGES` | `200` | 后日谈单会话消息上限（预留），范围 1–5000。 |
-| `AFTERSTORY_TTL_HOURS` | `24` | 孤儿后日谈保留时长，单位小时（预留），范围 1–720。 |
 
 ### 长期记忆（Phase 2）
 
@@ -188,7 +195,17 @@ npm run dev
 | `STORY_LOG_MAX` | `50` | 单会话保留的剧情日志上限，范围 1–500。 |
 | `STORY_PROMPT_BUDGET_CHARS` | `600` | 注入 System Prompt 的 `【当前剧情】` 段字符预算，范围 100–5000。 |
 
-> 布尔变量（`AFTERSTORY_ENABLED`、`MEMORY_ENABLED`、`STORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。手动抽取记忆的限流（每会话每分钟 3 次）使用内置默认值，不通过环境变量配置。
+### 后日谈（Phase 3.5）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AFTERSTORY_ENABLED` | `true` | 后日谈功能总开关。关闭后结局画面的后日谈入口不可用，`POST /api/sessions/:sessionId/afterstory`、`/api/afterstory/*` 与带 `aft_` 会话 ID 的聊天请求统一返回 `404 AFTERSTORY_DISABLED`。 |
+| `MAX_AFTERSTORY_MESSAGES` | `200` | 单次后日谈允许新增的消息数上限（不含从源会话复制的结局消息），范围 1–5000。达到上限后聊天返回 `409 AFTERSTORY_FULL`。 |
+| `AFTERSTORY_TTL_HOURS` | `24` | 后日谈临时文件的保留时长（按最后一次更新时间 `updatedAt` 起算），单位小时，范围 1–720。 |
+| `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` | `60` | 过期 / 损坏后日谈临时文件清理任务的执行间隔（分钟），范围 1–1440；后端启动时也会立即执行一次。 |
+| `AFTERSTORY_PROMPT_BUDGET_CHARS` | `600` | 注入 System Prompt 的 `【后日谈】` 段、分隔符与 `【后日谈规则】` 的总字符预算，范围 100–5000。 |
+
+> 布尔变量（`AFTERSTORY_ENABLED`、`MEMORY_ENABLED`、`STORY_ENABLED`）接受 `true/1/on/yes` 与 `false/0/off/no`，其他值按默认值处理。存档导入接口的 2 MB 上限为固定值，不通过环境变量配置。手动抽取记忆的限流（每会话或每后日谈每分钟 3 次）使用内置默认值，不通过环境变量配置。
 
 前端可选环境变量（一般无需设置，均在 `frontend/` 下使用）：
 
@@ -264,7 +281,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 ├── .env.example                 # 环境变量示例（根目录副本）
 ├── .gitignore                   # 忽略 node_modules、dist、.env、backend/data/ 等
 ├── README.md
-├── docs/                        # 设计文档与实现备注（长期记忆 / 剧情引擎 / 存档系统 / 后日谈）
+├── docs/                        # 设计文档与实现备注（长期记忆 / 剧情引擎 / 存档系统 / 后日谈）+ 课程演示脚本 demo-script.md
 ├── backend/
 │   ├── .env.example             # 后端环境变量示例（复制为 backend/.env）
 │   ├── package.json
@@ -274,7 +291,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   ├── errors.js            # AppError / ModelCallError
 │   │   ├── config/
 │   │   │   ├── env.js           # 读取并校验环境变量
-│   │   │   └── limits.js        # 消息、上下文、会话、存档、记忆、剧情的长度与数量预算
+│   │   │   └── limits.js        # 消息、上下文、会话、存档、记忆、剧情与后日谈的长度与数量预算
 │   │   ├── characters/
 │   │   │   ├── common.js        # 所有角色共用的规则 + System Prompt 组装
 │   │   │   ├── zhixia.js        # 林知夏
@@ -306,12 +323,13 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │   │   ├── memoryService.js # 记忆触发、抽取、校验合并、淘汰、注入选项、查询 / 忘记 / 清空
 │   │   │   ├── storyEngine.js   # 剧情判定编排：候选收集、事件 / 任务 / 章节 / 结局与记忆 flush
 │   │   │   ├── saveService.js   # 手动存档、读档（分支 / 覆盖 + 自动备份）、重命名、删除
-│   │   │   └── saveExportService.js # 存档导出 / 导入与严格校验
+│   │   │   ├── saveExportService.js # 存档导出 / 导入与严格校验
+│   │   │   └── afterstoryService.js # 后日谈临时分支：进入、读取、分页、退出、冻结状态与过期清理
 │   │   ├── validation/
-│   │   │   └── chat.js          # 聊天请求校验 + 历史记录清洗
+│   │   │   └── chat.js          # 聊天请求校验 + 历史记录清洗（含会话 / 后日谈模式判定）
 │   │   ├── middleware/
 │   │   │   ├── player.js        # X-Player-Id 解析与校验
-│   │   │   ├── rateLimit.js     # 内存固定窗口限流（聊天与手动抽取记忆）
+│   │   │   ├── rateLimit.js     # 内存固定窗口限流（聊天与手动抽取记忆，含后日谈）
 │   │   │   └── errorHandler.js  # 统一 404 与错误响应
 │   │   ├── utils/
 │   │   │   ├── ids.js           # ID 生成与格式校验（player / ses_ / sav_ / aft_ / msg_ / mem_ 等）
@@ -325,7 +343,8 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │   │       ├── memories.js      # /api/sessions/:sessionId/memory（读取 / 忘记 / 清空 / 手动抽取）
 │   │       ├── migrate.js       # POST /api/migrate/local
 │   │       ├── saves.js         # /api/saves
-│   │       └── chat.js          # POST /api/chat（旧版无状态模式 + 会话模式）
+│   │       ├── afterstory.js    # POST /api/sessions/:sessionId/afterstory 与 /api/afterstory（读取 / 分页 / 退出 / 临时记忆）
+│   │       └── chat.js          # POST /api/chat（旧版无状态模式 + 会话模式 + 后日谈模式）
 │   └── test/
 │       ├── api.test.js          # 基础接口、校验与错误映射
 │       ├── streaming.test.js    # SSE 流式输出与取消
@@ -337,7 +356,8 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 │       ├── memory.test.js       # 记忆抽取、校验合并、注入、API、限流、自动抽取与归档 flush
 │       ├── storySchema.test.js  # 剧情配置校验、条件求值、效果执行、日志与注记
 │       ├── storyJudge.test.js   # 剧情判定 Prompt、输出解析与失败回退
-│       └── storyFlow.test.js    # 剧情完整流程、结局、记忆 flush、SSE 顺序与读档回滚
+│       ├── storyFlow.test.js    # 剧情完整流程、结局、记忆 flush、SSE 顺序与读档回滚
+│       └── afterstory.test.js   # 后日谈进入 / 退出、聊天、上限、冻结状态、记忆隔离、TTL 清理与错误码
 └── frontend/
     ├── index.html
     ├── package.json
@@ -349,7 +369,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
     └── src/
         ├── main.js
         ├── App.vue              # 路由出口、页面切换动画与全局 Toast
-        ├── router/index.js      # /、/chat/:characterId、/archive、/archive/sessions/:id、/archive/saves/:id
+        ├── router/index.js      # /、/chat/:characterId、/afterstory/:afterstoryId、/archive、/archive/sessions/:id、/archive/saves/:id
         ├── config/
         │   ├── constants.js     # 前端常量（长度上限、存储键等）
         │   ├── characterThemes.js # 每位角色的主题色变量
@@ -361,7 +381,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── sessions.js      # 会话 CRUD、消息分页、剧情状态、旧数据迁移
         │   ├── saves.js         # 存档 CRUD、读档、导出、导入
         │   ├── memory.js        # 记忆读取、忘记单条、清空、手动抽取
-        │   ├── afterstory.js    # 后日谈接口预留（Phase 3.5 启用）
+        │   ├── afterstory.js    # 后日谈接口（进入、读取、消息分页、退出、临时记忆）
         │   ├── sse.js           # 增量 SSE 解析器
         │   └── chat.js          # 发送消息（流式 fetch + SSE，支持会话模式与旧版 JSON 请求）
         ├── stores/
@@ -369,6 +389,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── chat.js          # 按角色隔离的对话、服务端会话同步、流式、重试、本地降级与缓存
         │   ├── story.js         # 剧情状态、剧情卡片、结局与日志（按会话缓存，接收 done / SSE 更新）
         │   ├── archive.js       # 故事档案（会话 / 存档列表、读档、导入导出、删除）
+        │   ├── afterstory.js    # 后日谈页状态、流式收发、临时记忆操作、退出与返回线索
         │   └── toast.js         # 全局轻提示
         ├── utils/
         │   ├── id.js            # 本地 ID 生成
@@ -400,7 +421,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
         │   ├── SaveDialog.vue       # 保存存档弹窗（名称 + 备注）
         │   ├── LoadSaveDialog.vue   # 读档方式选择弹窗（开新分支 / 覆盖当前进度）
         │   ├── RenameSaveDialog.vue # 重命名存档弹窗
-        │   ├── MemoryPanel.vue      # 记忆面板「TA 记得的你」（查看 / 忘记 / 清空 / 手动抽取）
+        │   ├── MemoryPanel.vue      # 记忆面板「TA 记得的你」（查看 / 忘记 / 清空 / 手动抽取；支持会话与后日谈模式）
         │   ├── StoryCard.vue        # 对话时间线中的剧情卡片 / 旁白
         │   ├── StoryPanel.vue       # 对话页剧情侧栏（章节、好感、任务、日志）
         │   ├── EndingOverlay.vue    # 结局画面（结局回响、统计与后日谈 / 回顾 / 读档 / 新故事入口）
@@ -410,7 +431,8 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
             ├── CharacterSelectView.vue  # 角色选择页
             ├── ChatView.vue             # 对话页
             ├── ArchiveView.vue          # 故事档案页
-            └── ArchiveReviewView.vue    # 会话 / 存档回顾页
+            ├── ArchiveReviewView.vue    # 会话 / 存档回顾页
+            └── AfterstoryView.vue       # 后日谈页（临时续聊、冻结侧栏、临时记忆面板、返回结局）
 ```
 
 ---
@@ -705,7 +727,7 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 #### `DELETE /api/sessions/:sessionId`
 
-删除会话及其关联的后日谈临时文件（预留），返回 `204`。删除会话不会删除由它创建的存档；若删除的是进行中的会话，下次 `POST /api/sessions` 会创建新的会话。
+删除会话及其关联的后日谈临时文件，返回 `204`。删除会话不会删除由它创建的存档；若删除的是进行中的会话，下次 `POST /api/sessions` 会创建新的会话。
 
 ### 长期记忆
 
@@ -955,6 +977,92 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 }
 ```
 
+### 后日谈（Phase 3.5）
+
+后日谈是从**已结束的源会话快照**复制出来的一次性临时分支，保存在独立的 `afterstory/<afterstoryId>.json` 中。后日谈中的聊天、记忆与剧情状态只作用于这份临时文件，源会话、存档与故事档案均不受影响；返回结局（或临时文件过期被清理）后整份丢弃。
+
+- 所有接口都需要 `X-Player-Id`；`AFTERSTORY_ENABLED=false` 时统一返回 `404 AFTERSTORY_DISABLED`；
+- `/api/afterstory/:afterstoryId*` 的 ID 必须是合法的 `aft_…`（否则 `400 INVALID_AFTERSTORY_ID`）；不存在、已退出、已过期、已损坏或不属于当前玩家均返回 `404 AFTERSTORY_NOT_FOUND`；
+- 每个源会话同一时间最多保留一个后日谈临时分支；临时分支不会出现在会话列表与故事档案中，也不支持存档、导出或回顾：对 `aft_…` 调用 `POST /api/saves` 返回 `409 AFTERSTORY_READONLY`。
+
+#### `POST /api/sessions/:sessionId/afterstory`
+
+从已结束的会话进入（或重新进入）后日谈，返回 `201`：
+
+```json
+{
+  "afterstory": {
+    "schemaVersion": 1,
+    "id": "aft_…",
+    "kind": "afterstory",
+    "playerId": "…",
+    "characterId": "zhixia",
+    "sourceSessionId": "ses_…",
+    "baselineEndingId": "rain_clear",
+    "baselineMessageCount": 18,
+    "title": "后日谈 · 雨过天晴",
+    "status": "active",
+    "createdAt": "…",
+    "updatedAt": "…",
+    "messages": [],
+    "memory": { "facts": [], "summary": "", "turnsSinceExtraction": 0 },
+    "story": { "…": "结局时冻结的剧情状态" },
+    "stats": { "…": "按消息计算的统计" }
+  },
+  "character": { "id": "zhixia", "name": "林知夏", "…": "公开角色档案（不含 systemPrompt）" },
+  "ending": { "id": "rain_clear", "title": "雨过天晴", "epilogue": "……" },
+  "state": {
+    "chapterId": "zhixia-ch3",
+    "chapterTitle": "……",
+    "affinity": 82,
+    "affinityBand": "……",
+    "activeQuest": null,
+    "completedQuestIds": ["…"],
+    "endingId": "rain_clear"
+  },
+  "limits": { "maxMessages": 200, "usedMessages": 0 }
+}
+```
+
+- 源会话必须存在且属于当前玩家（否则 `404 SESSION_NOT_FOUND`，格式错误为 `400 INVALID_SESSION_ID`），必须为 `ended`（否则 `409 SESSION_NOT_ENDED`），且结局配置必须包含标题与 `afterstoryPrompt`（否则 `409 AFTERSTORY_UNAVAILABLE`）；
+- 进入前会尽力等待源会话在途的记忆抽取结束（最多 `MEMORY_EXTRACT_TIMEOUT_MS`），再深拷贝源会话的 `messages`、`memory`、`story` 与 `stats` 创建临时分支；这些数据都是独立副本，后日谈中的任何修改都不会回写源会话；
+- 再次进入同一源会话时，会先删除该源会话旧的临时分支（其对话与临时记忆随之丢弃）；若旧分支正在生成回复，返回 `409 SESSION_BUSY`（`retryable: true`）；
+- `baselineMessageCount` 记录进入时的消息条数，`limits.usedMessages = max(0, 当前消息数 - baselineMessageCount)`，只统计进入后新增的消息；`maxMessages` 取自 `MAX_AFTERSTORY_MESSAGES`；
+- `ending` 只包含 `id`、`title`、`epilogue`，**不返回 `afterstoryPrompt`**；`state.activeQuest` 固定为 `null`，其余字段与结局时的冻结状态一致。
+
+#### `GET /api/afterstory/:afterstoryId`
+
+返回与进入时相同的 `{ afterstory, character, ending, state, limits }`，用于刷新页面后恢复后日谈页。
+
+#### `GET /api/afterstory/:afterstoryId/messages?limit=&before=`
+
+分页读取后日谈消息（包含从源会话复制的结局消息与进入后的新增消息），规则与会话消息分页一致：`limit` 默认 50、最大 200；`before` 必须是当前后日谈中存在的消息 ID，否则返回 `400 VALIDATION_ERROR`。响应为 `{ messages, hasMore, nextBefore }`。
+
+#### `DELETE /api/afterstory/:afterstoryId`
+
+退出后日谈：中止该后日谈正在进行的生成请求，清理内存中的生成占用标记、在途记忆抽取标记与手动抽取限流计数，并删除临时文件；返回 `204`，且为幂等操作（临时文件不存在时同样返回 `204`，便于前端重试退出）。退出后继续用该 ID 访问或聊天返回 `404 AFTERSTORY_NOT_FOUND`。
+
+#### 后日谈临时记忆
+
+记忆接口挂载在 `/api/afterstory/:afterstoryId/memory` 下，请求与响应结构同「长期记忆」；读写对象是后日谈临时文件中的 `memory`，与源会话完全隔离：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/afterstory/:afterstoryId/memory` | 读取临时记忆视图（摘要 + 事实） |
+| `DELETE /api/afterstory/:afterstoryId/memory/facts/:factId` | 忘记单条临时记忆，返回 `204`；事实不存在返回 `404 MEMORY_FACT_NOT_FOUND` |
+| `DELETE /api/afterstory/:afterstoryId/memory` | 清空临时记忆，返回 `204` |
+| `POST /api/afterstory/:afterstoryId/memory/extract` | 立即抽取临时记忆并返回记忆视图；按 `playerId + afterstoryId` 独立限流（60 秒内最多 3 次，超限返回 `429 MEMORY_EXTRACT_RATE_LIMITED` 与 `Retry-After`） |
+
+- 后日谈中正常聊天同样每 4 个用户回合在后台按需自动抽取一次临时记忆（只写临时文件）；
+- 手动抽取同样受 `MEMORY_ENABLED`、`MEMORY_EXTRACT_TIMEOUT_MS` 等配置与错误码（`MEMORY_TIMEOUT`、`MEMORY_EXTRACT_FAILED`）约束；后日谈被删除后，在途抽取结果会被丢弃，不会重建临时文件；
+- 返回结局后临时记忆随临时文件一并删除，源会话及存档中的记忆保持不变。
+
+#### 过期清理与日志
+
+- 后端启动时（`app.js` 调用 `afterstoryService.startCleanupScheduler()`）以及之后每 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` 分钟扫描一次全部玩家的 `afterstory/` 目录：删除 `updatedAt` 超过 `AFTERSTORY_TTL_HOURS` 的文件、损坏 / 结构不合法的文件（`AFTERSTORY_CLEANUP_CORRUPTED`），以及无法解析时间的文件；正在生成回复的后日谈会被跳过，单个文件失败不中断其余清理（`AFTERSTORY_CLEANUP_FAILED`）；
+- 读取到损坏的后日谈文件时按不存在处理并记录 `AFTERSTORY_CORRUPTED` 日志；
+- 上述日志只包含玩家 ID 前 8 位、后日谈 ID 与错误码，不包含消息或记忆内容。
+
 ### `POST /api/chat`
 
 支持两种模式：**会话模式**（请求体带 `sessionId`，前端默认使用）与**旧版无状态模式**（不带 `sessionId`，用于兼容与测试）。
@@ -973,10 +1081,10 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 
 - 需要请求头 `X-Player-Id`（缺少或无效返回 `400 INVALID_PLAYER_ID`）；
 - `characterId`、`message` 校验规则同旧版（`INVALID_CHARACTER` / `EMPTY_MESSAGE` / `MESSAGE_TOO_LONG`）；
-- `sessionId` 必填且格式正确（否则 `400 INVALID_SESSION_ID`）；会话必须存在且属于当前玩家（否则 `404 SESSION_NOT_FOUND`），且角色与会话一致（否则 `400 VALIDATION_ERROR`）；
+- `sessionId` 必填且格式正确（否则 `400 INVALID_SESSION_ID`）；普通会话（`ses_…`）必须存在且属于当前玩家（否则 `404 SESSION_NOT_FOUND`），且角色与会话一致（否则 `400 VALIDATION_ERROR`）；以 `aft_` 开头的 `sessionId` 进入后日谈模式（见下）；
 - `clientMessageId` 必填，1–64 个字符，用于幂等重试；
 - **会话模式下忽略客户端提交的 `history`**，上下文由服务端从会话消息中截取（最多 40 条 / 12000 字，排除问候语）；
-- 会话状态检查：`archived` 返回 `409 SESSION_ARCHIVED`，`ended` 返回 `409 SESSION_ENDED`，消息数达到 `MAX_SESSION_MESSAGES` 返回 `409 SESSION_FULL`；同一会话同时只允许一个生成请求，重复请求返回 `409 SESSION_BUSY`（`retryable: true`）；
+- 普通会话状态检查：`archived` 返回 `409 SESSION_ARCHIVED`，`ended` 返回 `409 SESSION_ENDED`，消息数达到 `MAX_SESSION_MESSAGES` 返回 `409 SESSION_FULL`；同一会话同时只允许一个生成请求，重复请求返回 `409 SESSION_BUSY`（`retryable: true`）；
 - 服务端先把用户消息写入会话（带 `clientMessageId`，重复提交不会新增消息），再用 `promptBuilder` 组装 System Prompt（人设 + 记忆段 + 剧情段 + 规则）与历史窗口调用模型；生成完成后把助手回复写入会话；
 - 幂等重试：同一 `clientMessageId` 已有完整助手回复时直接复用，不再调用模型；若此前被「停止」只留下半截回复（`interrupted: true`），重试会重新生成并替换这条半截回复；
 - 生成中途客户端断开（点击「停止」或关闭页面）时，后端中止上游模型请求，并把已经生成的部分回复保存为 `interrupted: true` 的助手消息；
@@ -1002,10 +1110,16 @@ curl -H "X-Player-Id: 11111111-1111-4111-8111-111111111111" http://localhost:300
 }
 ```
 
-- 流式模式下 `done` 事件的 `data` 为上述字段去掉 `success`（保留 `reply`、`sessionId`、`userMessageId`、`assistantMessageId`、`state`、`story`）；
+- 流式模式下 `done` 事件的 `data` 为上述字段去掉 `success`（保留 `reply`、`sessionId`、`userMessageId`、`assistantMessageId`、`state`、`story`，后日谈模式另有 `afterstory: true`）；
 - `story` 为本次回复触发的剧情事件列表（无事件时为 `[]`），每项为 `{ id, type, refId, title, text, effects }`，不包含内部 `messageId` 与时间戳；`state` 为判定后的最新剧情状态（如触发结局则 `endingId` 非空）；
 - 会话进入 `ended` 后再次发送消息返回 `409 SESSION_ENDED`；同一 `clientMessageId` 的幂等重放仍返回原回复（`story` 为 `[]`）；
-- `sessionId` 以 `aft_` 开头时（后日谈预留）：`AFTERSTORY_ENABLED=false` 返回 `404 AFTERSTORY_DISABLED`，否则返回 `404 AFTERSTORY_NOT_FOUND`（Phase 3.5 实现）。
+- `sessionId` 以 `aft_` 开头时（后日谈模式）：
+  - 读写只作用于 `afterstory/<afterstoryId>.json`，不会修改源结局会话、存档与故事档案；`AFTERSTORY_ENABLED=false` 返回 `404 AFTERSTORY_DISABLED`，临时文件不存在 / 已退出 / 已过期返回 `404 AFTERSTORY_NOT_FOUND`，角色与后日谈不一致返回 `400 VALIDATION_ERROR`；
+  - 不执行剧情判定、不推进剧情回合，也不会触发事件、任务、章节或结局；普通 JSON 响应与流式 `done` 额外包含 `"afterstory": true`，`story` 恒为 `[]`，`state` 为冻结状态（`activeQuest: null`）；
+  - System Prompt 使用角色常规人设 + 记忆段 + `【后日谈】` 段（结局专属 `afterstoryPrompt` 与冻结的剧情注记）与 `【后日谈规则】`（总预算 `AFTERSTORY_PROMPT_BUDGET_CHARS`），不注入 `【当前剧情】` 段，也不使用剧情判定；
+  - 进入后新增消息（用户 + 助手）达到 `MAX_AFTERSTORY_MESSAGES` 时，发送新消息返回 `409 AFTERSTORY_FULL`（「本次后日谈已达上限，请返回结局。」）；同一后日谈生成中重复请求返回 `409 SESSION_BUSY`（`retryable: true`）；
+  - 同样支持 `clientMessageId` 幂等重试、停止 / 断线时保存 `interrupted: true` 的半截回复并在重试时替换，以及回复完成后按需在后台自动抽取临时记忆；
+  - 若生成过程中后日谈被 `DELETE`，生成结果会被丢弃，客户端收到 `404 AFTERSTORY_NOT_FOUND`。
 
 #### 旧版无状态模式
 
@@ -1044,11 +1158,11 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | --- | --- | --- |
 | `delta` | `{ "text": "..." }` | 模型新产出的增量文本，前端按顺序追加显示 |
 | `story` | `{ "events": [ { "id", "type", "refId", "title", "text", "effects" } ] }` | 本轮触发的剧情事件，在 `delta` 之后、`done` 之前发送；仅当有事件时发送 |
-| `done` | 旧版：`{ "reply": "..." }`；会话模式：`{ "reply", "sessionId", "userMessageId", "assistantMessageId", "state", "story" }` | 生成完成（或幂等重试复用已有回复），`reply` 为去除首尾空白后的完整回复 |
+| `done` | 旧版：`{ "reply": "..." }`；会话模式：`{ "reply", "sessionId", "userMessageId", "assistantMessageId", "state", "story" }`（后日谈模式另有 `"afterstory": true`） | 生成完成（或幂等重试复用已有回复），`reply` 为去除首尾空白后的完整回复 |
 | `error` | `{ "success": false, "error": { "code", "message", "retryable" } }` | 生成中途失败或回复为空（`EMPTY_REPLY` / `INTERNAL_ERROR` 等），已收到的 `delta` 仍然有效 |
 
 - 服务端每 15 秒发送一次 SSE 注释行 `: ping` 作为心跳，防止代理因空闲断开连接；
-- 剧情判定在助手回复写入会话之后同步执行，不增加首段回复的等待时间；若有剧情事件，先发送 `story` 事件，再发送 `done`；
+- 剧情判定在助手回复写入会话之后同步执行，不增加首段回复的等待时间；若有剧情事件，先发送 `story` 事件，再发送 `done`；后日谈模式不执行剧情判定，也不会发送 `story` 事件；
 - 参数校验、限流、会话状态检查与占用检查发生在发送 SSE 响应头之前，因此这类错误仍返回对应的 HTTP 状态码与普通 JSON 错误结构；
 - 客户端断开连接（关闭页面、点击「停止」中止请求）时，后端通过 `res` 的 `close` 事件感知并中止上游模型请求（通过 `AbortSignal` 传给 OpenAI SDK），不会继续消耗模型额度，也不记录失败日志；会话模式下会把已生成的部分回复保存为 `interrupted: true`；
 - 后端为流式响应维护逐分片空闲超时（`MODEL_TIMEOUT_MS`）：上游超过该时间没有新分片时中止上游请求，并发送 `MODEL_TIMEOUT` 的 `error` 事件。
@@ -1065,7 +1179,8 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 400 | `HISTORY_TOO_LONG` | 旧版模式下原始历史条目超过 200 条 | 否 |
 | 400 | `INVALID_JSON` | 请求体不是合法 JSON | 否 |
 | 400 | `INVALID_PLAYER_ID` | 缺少或无效的 `X-Player-Id` | 否 |
-| 400 | `INVALID_SESSION_ID` | 会话 ID 格式不正确（含 `aft_` 格式错误） | 否 |
+| 400 | `INVALID_SESSION_ID` | 会话 ID 格式不正确（含 `/api/chat` 中 `aft_` 格式错误） | 否 |
+| 400 | `INVALID_AFTERSTORY_ID` | 后日谈 ID 不是合法的 `aft_…` 格式（`/api/afterstory/*` 与后日谈服务校验） | 否 |
 | 400 | `INVALID_SAVE_ID` | 存档 ID 格式不正确 | 否 |
 | 400 | `VALIDATION_ERROR` | 通用参数校验失败（标题、名称、备注、`confirm`、`limit` / `before`、缺少 `clientMessageId`、角色与会话不匹配等） | 否 |
 | 400 | `INVALID_EXPORT_FORMAT` | 导入文件不是有效的存档导出文件 / JSON 解析失败 | 否 |
@@ -1075,22 +1190,25 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 404 | `PLAYER_NOT_FOUND` | 删除不存在的玩家数据 | 否 |
 | 404 | `SESSION_NOT_FOUND` | 会话不存在或不属于当前玩家 | 否 |
 | 404 | `SAVE_NOT_FOUND` | 存档不存在或不属于当前玩家 | 否 |
-| 404 | `MEMORY_FACT_NOT_FOUND` | 记忆事实不存在、已失效或 ID 格式错误 | 否 |
-| 404 | `AFTERSTORY_NOT_FOUND` | 后日谈预留：`aft_` 会话尚未开启（Phase 3.5） | 否 |
-| 404 | `AFTERSTORY_DISABLED` | 后日谈预留：`AFTERSTORY_ENABLED=false` | 否 |
+| 404 | `MEMORY_FACT_NOT_FOUND` | 记忆事实不存在、已失效或 ID 格式错误（会话与后日谈临时记忆通用） | 否 |
+| 404 | `AFTERSTORY_NOT_FOUND` | 后日谈不存在、已退出、已过期、已损坏或不属于当前玩家 | 否 |
+| 404 | `AFTERSTORY_DISABLED` | `AFTERSTORY_ENABLED=false` 时访问后日谈接口或带 `aft_` 会话 ID 的聊天 | 否 |
 | 404 | `NOT_FOUND` | 接口路径不存在 | 否 |
 | 409 | `SESSION_ENDED` | 会话已结束（结局后只读，不能继续对话或手动抽取记忆） | 否 |
 | 409 | `SESSION_ARCHIVED` | 会话已归档，不能继续对话或手动抽取记忆 | 否 |
 | 409 | `SESSION_LIMIT_REACHED` | 会话数量已达上限 | 否 |
 | 409 | `SESSION_FULL` | 单会话消息数已达上限 | 否 |
-| 409 | `SESSION_BUSY` | 会话正在生成回复（聊天、存档、读档时） | 是 |
+| 409 | `SESSION_BUSY` | 会话正在生成回复（聊天、存档、读档、后日谈再次进入旧分支时） | 是 |
+| 409 | `SESSION_NOT_ENDED` | 源会话尚未结束（非 `ended`），不能进入后日谈 | 否 |
+| 409 | `AFTERSTORY_UNAVAILABLE` | 源会话的结局配置缺失或没有 `afterstoryPrompt`，无法进入后日谈 | 否 |
+| 409 | `AFTERSTORY_FULL` | 本次后日谈新增消息数已达 `MAX_AFTERSTORY_MESSAGES`（默认 200） | 否 |
 | 409 | `SAVE_LIMIT_REACHED` | 手动存档数量已达上限 | 否 |
 | 409 | `SAVE_VERSION_UNSUPPORTED` | 存档 `schemaVersion` 不受支持 | 否 |
 | 409 | `EXPORT_VERSION_UNSUPPORTED` | 导入文件的 `formatVersion` 不受支持 | 否 |
-| 409 | `AFTERSTORY_READONLY` | 对 `aft_` 开头的后日谈 ID 执行存档相关操作（预留） | 否 |
+| 409 | `AFTERSTORY_READONLY` | 对 `aft_` 开头的后日谈 ID 执行存档相关操作（如创建存档） | 否 |
 | 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 128kb，或迁移 / 导入内容超过 2 MB | 否 |
 | 429 | `RATE_LIMITED` | 触发 IP 或玩家限流（响应带 `Retry-After`） | 是 |
-| 429 | `MEMORY_EXTRACT_RATE_LIMITED` | 手动抽取记忆过于频繁（每会话每分钟 3 次，响应带 `Retry-After`） | 是 |
+| 429 | `MEMORY_EXTRACT_RATE_LIMITED` | 手动抽取记忆过于频繁（每会话或每后日谈每分钟 3 次，响应带 `Retry-After`） | 是 |
 | 500 | `STORE_CORRUPTED` | 存档 / 玩家数据文件损坏 | 否 |
 | 500 | `STORE_ERROR` | 存储读写失败 | 是 |
 | 500 | `INTERNAL_ERROR` | 未预期的服务端异常 | 是 |
@@ -1157,6 +1275,15 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 - `GET /api/sessions/:sessionId/story` 与聊天响应中的 `done.state` 只包含公开剧情状态；`ending` 只返回 `id`、`title`、`epilogue`，不返回 `afterstoryPrompt`；
 - 剧情日志与注记文本在写入前经过单行清洗与长度截断；导入存档时剧情字段同样经过严格校验。
 
+**后日谈安全边界与临时数据**
+
+- 后日谈只能通过 `POST /api/sessions/:sessionId/afterstory`、`/api/afterstory/*` 与带 `aft_…` 会话 ID 的 `/api/chat` 访问，所有读写仅限 `players/<playerId>/afterstory/<afterstoryId>.json`，跨玩家按不存在返回 404；
+- 后日谈的所有操作都不会修改源结局会话、存档与故事档案；源会话在进入时只读，拷贝出的消息、记忆、剧情与统计均为独立副本；
+- 后日谈响应中的 `ending` 只返回 `id`、`title`、`epilogue`，不返回 `afterstoryPrompt`；后日谈模式不运行剧情判定、不调用剧情引擎；
+- 存档接口拒绝任何 `aft_` 开头的 ID（`409 AFTERSTORY_READONLY`），后日谈不会进入故事档案、不会被导出，也不能作为存档读取；
+- 后日谈消息、临时记忆与提示词内容均不写入服务端日志；读取损坏文件（`AFTERSTORY_CORRUPTED`）、清理损坏 / 失败（`AFTERSTORY_CLEANUP_CORRUPTED` / `AFTERSTORY_CLEANUP_FAILED`）的日志只记录玩家 ID 前 8 位、后日谈 ID 与错误码；
+- 手动抽取后日谈临时记忆按 `playerId + afterstoryId` 独立限流；退出后日谈会清理对应的生成占用、在途抽取与限流状态。
+
 **导入文件不可信**
 
 - 导入接口单独使用 2 MB 请求体上限，JSON 解析失败返回 `INVALID_EXPORT_FORMAT`，超过上限返回 `413 PAYLOAD_TOO_LARGE`；
@@ -1173,7 +1300,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 **请求防护**
 
 - `/api/chat` 按 IP 做固定窗口限流（默认每个 `RATE_LIMIT_WINDOW_MS` 内 20 次）；携带 `X-Player-Id` 的请求还会额外按玩家限流（默认每个窗口 30 次），超限返回 429 与 `Retry-After`；
-- 手动抽取记忆 `POST /api/sessions/:sessionId/memory/extract` 按 `playerId + sessionId` 单独限流（固定窗口 60 秒、最多 3 次），超限返回 429 `MEMORY_EXTRACT_RATE_LIMITED` 与 `Retry-After`；
+- 手动抽取记忆 `POST /api/sessions/:sessionId/memory/extract` 与 `POST /api/afterstory/:afterstoryId/memory/extract` 分别按 `playerId + sessionId` / `playerId + afterstoryId` 单独限流（固定窗口 60 秒、最多 3 次），超限返回 429 `MEMORY_EXTRACT_RATE_LIMITED` 与 `Retry-After`；
 - 请求体上限全局 128kb，迁移与导入接口单独 2 MB；CORS 采用来源白名单，允许的方法为 `GET / POST / PATCH / DELETE / OPTIONS`，允许的请求头为 `Content-Type`、`Accept`、`X-Player-Id`；响应带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`，并关闭 `X-Powered-By`；
 - 未匹配路由返回统一 JSON 404，所有异常经统一错误中间件转换为安全的错误结构。
 
@@ -1182,6 +1309,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 - 输入框限制 2000 字，空白消息不会发送；发送中按钮切换为「停止」，并拦截重复提交（含 Enter 与点击）；只读会话隐藏输入区并显示只读提示条；
 - 流式回复通过独立的显示队列逐字弹出（默认每 30ms 展示 1 个 Unicode 字素簇，逗号、顿号、分号、冒号等后额外停顿 90ms，句号、问号、感叹号、省略号等后额外停顿 180ms；积压时自动加速并跳过标点停顿，上限 2048 字素簇/次），网络接收缓冲与界面展示状态分离；收到 `done` 后停止接收新内容，但会继续按逐字节奏展示剩余文本，全部排空后再落地为正式消息，避免整段闪出；生成中可通过「停止」按钮中止：仅保留已经展示到界面的内容并作为带「已停止」标记的回复保存，尚未展示的缓冲会被丢弃；若尚未展示任何内容就停止，则记录为可重试的失败，点击「重试」可重新请求；跳过逐字展示（`flushStreaming`）、切换角色 / 场景、组件卸载与异常结束时都会清理显示队列的定时器，防止向已销毁的消息写入内容；
 - 前端通过 `fetch` + `ReadableStream` 读取 SSE，空闲超过 60 秒按超时处理；传输中断时保留已显示内容并提示重试；若后端返回普通 JSON（旧版兼容）则一次性显示完整回复；
+- 后日谈页复用逐字显示队列与停止 / 重试逻辑：顶部横幅始终提示「本次对话与记忆不会保留」，「返回结局」会先确认并调用 `DELETE` 删除临时分支后回到源会话结局画面（删除接口幂等，退出失败时保留页面状态并给出提示）；消息达到上限后输入框锁定并显示「本次后日谈已达上限，请返回结局。」；刷新时按路由中的后日谈 ID 调用 `GET /api/afterstory/:id` 恢复，若已过期 / 被删除则依据 `sessionStorage` 返回线索提示「后日谈已结束」并回到源会话结局画面，缺少线索时显示可重试的结束 / 打不开状态；页面不提供存档、导出、回顾或新故事入口；
 - 失败后展示可读的中文提示，可重试错误提供「重试」，不可重试错误不提供；
 - 模型返回空回复时提示「对方似乎走神了，没有说出话来。再试一次吧。」；
 - 服务端连接失败（后端未启动、版本不兼容、迁移失败）时回退到 `localStorage` 本地模式并显示提示，不会导致页面崩溃；服务端模式下本地缓存写入失败不影响数据安全；
@@ -1199,6 +1327,10 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 历史消息总字符预算 | 12000 字 |
 | 旧版模式单次可提交的原始历史条目上限 | 200 条 |
 | 每个会话消息数上限 | 1000 条（含问候语） |
+| 单次后日谈新增消息上限 | 200 条（`MAX_AFTERSTORY_MESSAGES`，不含从源会话复制的结局消息） |
+| 每个源会话保留的后日谈临时分支数 | 1 个（再次进入时从结局快照重建） |
+| 后日谈临时文件保留时长 | 24 小时（`AFTERSTORY_TTL_HOURS`，按 `updatedAt` 起算） |
+| 后日谈清理任务间隔 | 60 分钟（`AFTERSTORY_CLEANUP_INTERVAL_MINUTES`），启动时另执行一次 |
 | 每个玩家会话数上限 | 20 个（含已归档 / 已结束） |
 | 每个玩家手动存档数上限 | 20 份 |
 | 自动备份保留上限 | 3 份 |
@@ -1206,7 +1338,7 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 存档备注最大长度 | 200 字 |
 | 单次导入存档数上限 | 20 份 |
 | 导出 / 导入文件大小上限 | 2 MB |
-| 消息分页每页条数 | 默认 50，最大 200 |
+| 消息分页每页条数（会话与后日谈） | 默认 50，最大 200 |
 | 每位角色在 `localStorage` 中最多缓存的对话消息数 | 200 条 |
 | 单会话 active 记忆事实上限 | 40 条（`MEMORY_MAX_FACTS`，最大 100） |
 | 单会话记忆事实总数上限（含已失效 / 已忘记） | 100 条，超出时清理最旧的非 active 事实 |
@@ -1215,11 +1347,12 @@ data: {"reply":"（轻轻放下手里的书，认真地看着你）……"}
 | 注入 Prompt 的记忆段预算 | 800 字（`MEMORY_PROMPT_BUDGET_CHARS`），摘要最多占 400 字 |
 | 记忆注入的最低置信度 | 0.6（`MEMORY_CONFIDENCE_THRESHOLD`） |
 | 自动抽取频率 | 每 4 个用户回合一次（`MEMORY_EXTRACT_EVERY_TURNS`），最多读取最近 8 条消息 |
-| 手动抽取限流 | 每会话每分钟 3 次 |
+| 手动抽取限流 | 每会话或每后日谈每分钟 3 次 |
 | 单次记忆抽取超时 / 归档前 flush 等待 | 8000ms / 2000ms |
 | 单会话剧情注记上限 | 8 条（`STORY_NOTES_MAX`，单条 120 字，TTL 1–50 回合） |
 | 单会话剧情日志上限 | 50 条（`STORY_LOG_MAX`） |
 | 注入 Prompt 的剧情段预算 | 600 字（`STORY_PROMPT_BUDGET_CHARS`） |
+| 注入 Prompt 的后日谈段 + 规则总预算 | 600 字（`AFTERSTORY_PROMPT_BUDGET_CHARS`） |
 | 每轮判定候选事件数上限 | 3 个（`STORY_MAX_CANDIDATES`） |
 | 剧情判定超时 / 最低置信度 / 最近对话条数 | 3000ms / 0.65 / 6 条（`STORY_JUDGE_*`） |
 | 单次好感变化上限 | ±20（夹取到 0–100） |
@@ -1245,12 +1378,14 @@ backend/data/
         ├── saves/
         │   └── <saveId>.json           # 完整存档（快照：消息、记忆、剧情、统计）
         └── afterstory/
-            └── <afterstoryId>.json     # 后日谈临时会话（Phase 3.5 启用，当前仅预留存储方法）
+            └── <afterstoryId>.json     # 后日谈临时分支（从结局会话快照深拷贝；返回结局即删除，TTL 过期自动清理，不计入索引）
 ```
 
 - 写入采用「临时文件 + 重命名」的原子写入方式，避免进程中断留下半个 JSON；同一玩家的写操作通过进程内按玩家加锁串行化，避免并发请求互相覆盖；
 - `player.json` 只保存摘要，读取会话 / 存档全文时按 ID 读取对应文件；
-- 删除会话时级联删除关联的后日谈临时文件；删除玩家时删除整个 `players/<playerId>/` 目录（会话、存档与其中的长期记忆一并删除）；
+- 删除会话时级联删除关联的后日谈临时文件；删除玩家时删除整个 `players/<playerId>/` 目录（会话、存档、后日谈临时文件与其中的长期记忆一并删除）；
+- 后日谈临时文件（`afterstory/<aft_…>.json`）不计入 `player.json` 索引，不出现在会话列表、故事档案与导出文件中；进入后日谈时写入（同一源会话的旧临时分支会被替换），聊天与临时记忆抽取只更新该文件；返回结局（`DELETE`）时立即删除，超过 `AFTERSTORY_TTL_HOURS` 未更新的孤儿文件以及损坏 / 结构不合法的文件由启动时与每 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES` 分钟的清理任务删除（正在生成的临时分支会被跳过）；源会话在后日谈路径下完全只读；
+
 - 长期记忆保存在会话文件的 `memory` 字段中（`facts`、`summary`、抽取游标与失败计数），随会话与存档快照一起读写；已失效（`superseded` / `forgotten`）的事实仍保留在文件中用于追溯，但不会注入 Prompt、不会出现在记忆面板，并在总事实数超过 100 时按时间清理最旧的非 active 事实；记忆不写入 `localStorage`；
 - 归档会话（「新对话」替换旧会话、手动归档、读档分支归档当前会话）前会在后台尽力执行一次记忆抽取（最多等待 2 秒，超时静默跳过，不阻塞归档）；
 - `PLAYER_STORE=memory` 时使用内存实现（结构与文件版一致），仅用于测试；
@@ -1260,10 +1395,11 @@ backend/data/
 
 - `localStorage["echoes.playerId.v1"]`：本机玩家标识（UUID v4），清除浏览器站点数据后会重新生成，此前的服务端数据将无法再通过本机访问（见常见问题）；
 - `localStorage["echoes.conversations.v1"]`：旧版按角色保存的对话记录；在服务端模式下仍作为首屏缓存与本地模式的降级存储保留（每位角色最多 200 条），并作为旧数据迁移的来源；
-- `localStorage["echoes.migratedAt.v1"]`：旧对话迁移完成的本地记录（与 `player.json` 中的 `migration.localImportedAt` 双保险）；
+- `localStorage["echoes.migratedAt.v1"]`：旧对话迁移已处理的本地标记（迁移成功、无旧数据或服务端已有迁移记录时写入，避免把服务端模式下作为首屏缓存保留的 `echoes.conversations.v1` 误当旧数据重复导入；与 `player.json` 中的 `migration.localImportedAt` 双保险）；
 - `localStorage["echoes.ui.stageCollapsed.v1"]`：对话页角色面板收起状态；
-- 草稿、发送中状态、失败重试信息、流式状态不持久化；被玩家「停止」而只生成了一部分的助手消息在服务端保存为 `interrupted: true`；
-- 状态管理使用 Pinia。对话状态按角色 ID 完全隔离：`conversations[id]` 分别保存消息列表、最近一条消息摘要、最近活跃时间、发送中状态、失败重试信息、输入草稿，以及当前会话 ID 与状态。
+- `sessionStorage["echoes.afterstory.v1"]`：后日谈返回线索 `{ afterstoryId, sourceSessionId, characterId }`，进入后日谈成功时写入、返回结局时清除；仅在刷新后临时文件已失效（`404 AFTERSTORY_NOT_FOUND`）时用于定位并回到源会话的结局画面，不写入 `localStorage`，关闭标签页即失效；
+- 草稿、发送中状态、失败重试信息、流式状态不持久化；被玩家「停止」而只生成了一部分的助手消息在服务端保存为 `interrupted: true`；后日谈的输入草稿、失败 / 重试状态与流式状态同样只在页面内保存，刷新后从临时文件恢复已落盘消息；
+- 状态管理使用 Pinia。对话状态按角色 ID 完全隔离：`conversations[id]` 分别保存消息列表、最近一条消息摘要、最近活跃时间、发送中状态、失败重试信息、输入草稿，以及当前会话 ID 与状态。后日谈使用独立的 `afterstory` store，与普通对话状态隔离，切换角色或离开后日谈不会影响正在进行的会话草稿与状态。
 
 **会话状态与读档语义**
 
@@ -1276,7 +1412,7 @@ backend/data/
 ## 测试
 
 ```bash
-# 根目录：运行全部测试（后端 175 项 + 前端 315 项）
+# 根目录：运行全部测试（后端 197 项 + 前端 349 项 / 24 个测试文件）
 npm test
 
 # 只运行后端测试
@@ -1294,14 +1430,22 @@ npm run build
   - `streaming.test.js`：SSE `delta` / `done` / `error` 事件序列、流式请求的校验与限流仍返回 JSON、空回复与中途出错的安全错误事件、客户端断开时中止上游模型请求、`llmClient.streamReply` 的 `stream: true` 参数与空白保留、空闲超时、外部中止与错误分类；
   - `playerStore.test.js`：文件 / 内存存储、玩家创建与索引、会话 / 存档 / 后日谈文件读写与归属校验、原子写入、级联删除与整号删除、损坏文件处理；
   - `promptBuilder.test.js`：System Prompt 组装顺序（人设 + 记忆 + 剧情 / 后日谈 + 规则）、各段落预算与截断、历史窗口排除问候语与指定消息、模式切换；
-  - `sessionFlow.test.js`：会话创建与复用、归档、标题、数量上限、消息分页、剧情状态读取、旧版本地对话迁移（幂等与跳过规则）、会话模式聊天落盘与幂等重试、中断回复保存与替换、`SESSION_BUSY` / `SESSION_ARCHIVED` / `SESSION_FULL`、`aft_` 预留拦截、`DELETE /api/player` 确认与级联；
+  - `sessionFlow.test.js`：会话创建与复用、归档、标题、数量上限、消息分页、剧情状态读取、旧版本地对话迁移（幂等与跳过规则）、会话模式聊天落盘与幂等重试、中断回复保存与替换、`SESSION_BUSY` / `SESSION_ARCHIVED` / `SESSION_FULL`、`aft_` 聊天路由（不存在的后日谈与关闭开关）、`DELETE /api/player` 确认与级联；
   - `saveSystem.test.js`：手动存档创建与上限、重命名 / 删除、读档分支（归档旧会话）与覆盖（自动备份与 3 份淘汰）、快照校验、`SESSION_BUSY`、`AFTERSTORY_READONLY`、跨玩家隔离；
   - `saveExport.test.js`：单份 / 批量导出内容与文件名、导入校验（格式、版本、数量、字段、危险键、敏感信息、超限）、ID 重新生成、导入回滚、2 MB 上限与 JSON 解析错误映射；
   - `memory.test.js`：抽取输出解析（纯 JSON、代码块、包裹文本与各类错误形状）、抽取消息构造（仅含 active 事实与新增对话、含反注入规则）、抽取窗口选择（游标、问候语、窗口上限）、规则工具（key 规范化、置信度夹取、摘要截断、敏感信息判断）、应用抽取（字段校验与截断、来源过滤、敏感信息整条丢弃、去重与冲突覆盖、update / remove、上限淘汰、摘要更新与截断、不修改入参）、落库失败原子性、归档前 flush 超时静默跳过、记忆段渲染（分类优先级、置信度阈值、预算、开关）与系统提示顺序、GET / 忘记 / 清空 / 跨玩家隔离、手动抽取同步返回与注入下一轮提示、限流（每会话每分钟 3 次）、已结束 / 已归档 409、超时 504、自动抽取不阻塞对话、并发抽取复用同一任务、存档读档携带记忆、每 4 轮自动抽取与失败重试计数、连续 3 次失败降级 warn 且日志不含正文、流式回复后自动抽取、归档前尽力抽取、关闭开关行为；
   - `storySchema.test.js`：剧情配置校验（结局数量与至少 1 个 auto、`afterstoryPrompt` / `epilogue` 必填、semantic 结局需 `judgeIntent`、auto 结局禁止 `judgeIntent`、flag 危险键与长度、效果参数校验）、条件求值、效果执行（好感夹取、flag 上限、任务开始 / 完成、章节推进、结局、注记 TTL 与淘汰、嵌套效果与队列上限）、日志清洗与截断；
   - `storyJudge.test.js`：判定 Prompt 只含候选 ID / 标题 / `judgeIntent`，不含结局条件与效果；输出解析（代码块、包裹文本、非法 JSON、未知 ID、置信度夹取、重复 ID、类型错误）；失败回退；
-  - `storyFlow.test.js`：知夏完整流程直至 `rain_clear` 结局（事件 / 任务 / 章节 / 结局 / 记忆 flush）、`unsent_letter` 兜底结局、`409 SESSION_ENDED`、`aft_` 404、SSE `story` 事件顺序、读档回滚、`STORY_ENABLED=false`。
-- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话、存档与记忆 API 封装（参数、分页、导出文件名解析、记忆查看 / 忘记 / 清空 / 抽取）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、记忆工具（分类分组 / 排序、空态与错误文案、时间格式化）、剧情 store（水合、`done.story` 与 SSE 事件、卡片去重与日志上限、结局状态）、剧情展示配置（标题查表、效果文案、剧情卡片合并）、角色主题与剧情文案配置（含记忆分类顺序）等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包。
+  - `storyFlow.test.js`：知夏完整流程直至 `rain_clear` 结局（事件 / 任务 / 章节 / 结局 / 记忆 flush）、`unsent_letter` 兜底结局、`409 SESSION_ENDED`、后日谈 ID 在剧情接口 / 判定中不写入会话、SSE `story` 事件顺序、读档回滚、`STORY_ENABLED=false`；
+  - `afterstory.test.js`：进入后日谈（深拷贝源会话、过滤内部字段、重复进入替换旧临时分支、等待源会话在途记忆抽取）、进入校验与错误码（`SESSION_NOT_FOUND` / `SESSION_NOT_ENDED` / `AFTERSTORY_UNAVAILABLE` / `INVALID_SESSION_ID` / `SESSION_BUSY`）、读取与消息分页、幂等删除、跨玩家隔离与损坏文档、后日谈聊天（流式 / 非流式、`afterstoryPrompt` 注入与 Prompt 预算、`afterstoryPrompt` 不出现在响应中、`story: []` 与冻结 `state`、幂等重试、重试替换半截回复、源会话与存档不变）、新增消息达到 `MAX_AFTERSTORY_MESSAGES` 返回 `AFTERSTORY_FULL`、并发生成阻塞与 `DELETE` 中止生成、关闭开关与不存在资源时不调用模型、临时记忆的查看 / 遗忘 / 清空 / 手动抽取与源会话隔离、后日谈独立手动抽取限流、在途抽取期间删除后日谈不重建文件、`POST /api/saves` 拒绝 `aft_`（`AFTERSTORY_READONLY`）、TTL 与损坏文件清理（跳过 busy、失败隔离、脱敏日志）、清理调度器启动 / 停止及应用启动执行清理、删除源会话级联删除临时文件；
+  - `storyText.test.js`：三 NPC 文案一致性（`backend/src/story/metadata.js`、三个角色剧情配置与前端 `frontend/src/config/story.js` 的章节 / 任务 / 结局标题与摘要、结局尾声与后日谈背景）、性别称谓守卫（知夏与白夜的文案与角色人设只能使用女性人称「她」、不得出现「他」，夏目只能使用「他」、不得出现「她」）、剧情配置完整性（章节 / 任务 / 事件 / 结局数量下限，事件 / 任务 / 结局文案非空，6 个结局 `afterstoryPrompt` 非空且唯一）。
+- **前端测试**（`frontend/src/**/*.test.js`，Vitest，运行在 Node 环境）：覆盖消息解析与时间格式化、SSE 增量解析（分片、CRLF、心跳注释、多行 data）、流式请求（`stream: true`、delta / done / error 事件、空闲超时、中止、旧版 JSON 回退、断流与网络错误）、流式显示队列（长 delta、不均匀间隔、中文 / 换行 / emoji 字素完整、逐字节奏、标点停顿、积压加速、done 后继续排空、停止仅保留已展示内容、资源清理、长文本性能）、`localStorage` 读写与损坏数据降级、玩家标识生成 / 读取 / 校验、Axios 请求封装与错误映射（`X-Player-Id` 注入、429 / 5xx / 超时 / 断网 / 未知错误）、会话、存档与记忆 API 封装（参数、分页、导出文件名解析、记忆查看 / 忘记 / 清空 / 抽取）、对话 store（角色隔离、重复提交拦截、失败重试不重复用户消息、停止生成仅保留已展示内容、清空 / 新对话、刷新恢复、200 条缓存上限、存储失败降级、草稿隔离）、对话 store 服务端模式（连接与恢复、本地模式降级、旧数据迁移、会话模式发送与幂等重试、只读会话、读档替换）、故事档案 store（并行加载、读档分支 / 覆盖、重命名、删除、导出、导入预览与合并）、Toast store、导入预览解析、存档格式化、记忆工具（分类分组 / 排序、空态与错误文案、时间格式化）、剧情 store（水合、`done.story` 与 SSE 事件、卡片去重与日志上限、结局状态）、剧情展示配置（标题查表、效果文案、剧情卡片合并、白夜 / 知夏展示文案女性人称守卫与夏目无「她」守卫）、角色主题与剧情文案配置（含记忆分类顺序）、后日谈 API 封装（进入 / 读取 / 消息分页 / 退出 / 临时记忆的参数与返回值）、后日谈 store（进入并写入返回线索、刷新恢复与 404 / 网络错误映射、流式发送与冻结状态合并、达到上限回滚乐观消息并锁定输入、发送前停止保留可重试失败、退出删除临时文件并清除线索 / 忽略 404、加载更早消息、临时记忆操作、返回线索读写与回退判定）、后日谈页面源码契约（`AfterstoryView.vue` 的横幅「本次对话与记忆不会保留」、冻结侧栏「已定格」、临时记忆面板 `mode="afterstory"`、返回结局确认与路由守卫、达到上限锁定文案、缺失 / 失败文案、不暴露存档 / 导出 / 新故事入口；`router/index.js` 的 `/afterstory/:afterstoryId` 路由及 `ChatView.vue` 的结局入口与会话查询恢复）等。前端测试通过 `vi.mock` 模拟接口，不访问真实模型服务；项目未引入 DOM 测试环境与组件测试库，Vue 单文件组件通过 `vite build` 验证可正常编译打包，后日谈页面以读取 SFC 源码的契约测试守护关键文案与接线。
+
+---
+
+## 演示脚本
+
+课程演示的完整流程见 [`docs/demo-script.md`](docs/demo-script.md)：包含演示前准备、三个 NPC 的逐回合主线台词与预期结果（事件卡片、好感变化、任务出现 / 完成、章节切换与结局）、另一种结局的分支触发方式、长期记忆演示、存档 / 归档 / 导出导入演示，以及后日谈 10 步验收流程、时间裁剪方案与异常降级说明。
 
 ---
 
@@ -1388,7 +1532,7 @@ npm run build
 - 抽取需要后端已配置 `API_KEY`；如果模型调用失败或输出无法解析，本轮抽取会整体跳过并保留回合计数，下一轮对话结束后自动重试，连续失败会在后端日志中记录 `[memory] extraction failed`（只含错误分类，不含正文）；
 - 如果提示「记忆抽取超时了，请稍后再试」（`MEMORY_TIMEOUT`）：抽取是**非流式**请求，需要等模型把整段 JSON 生成完才返回，通常比流式聊天慢很多（部分推理型模型或代理可能需要 10–20 秒以上），而默认超时只有 8000ms。请在 `backend/.env` 中调大 `MEMORY_EXTRACT_TIMEOUT_MS`（例如 `30000`，最大 `60000`）并重启后端；也可以把 `MEMORY_MODEL_NAME` 设为更快的模型专用于抽取。注意自动抽取与手动抽取共用该超时，归档前 flush 最多只等 2 秒，慢模型下可能被静默跳过；
 - 只收录模型判断值得长期记住的内容（称呼、边界、经历、关系、目标、偏好等），敏感信息（证件号、银行卡号、密码、验证码、住址等）会被服务端主动丢弃；
-- 如果提示「让 TA 回想的次数太频繁了」，说明触发了手动抽取限流（每会话每分钟最多 3 次），等待提示秒数后再试；
+- 如果提示「让 TA 回想的次数太频繁了」，说明触发了手动抽取限流（每会话或每后日谈每分钟最多 3 次），等待提示秒数后再试；
 - 如果提示「这段故事已经结束或归档，不能再让 TA 回想」或抽取返回 409，说明当前会话已不是进行中状态：已结束 / 已归档的会话只能查看、忘记或清空记忆；读档后恢复的快照会带回当时的记忆；
 - 想删除某条记忆可点击对应事实的「忘记」，想全部重来可点「清空记忆」（只清空记忆，不影响对话记录）；记忆内容只保存在服务端会话文件中，关闭 `MEMORY_ENABLED=false` 后不再抽取也不再注入。
 
@@ -1398,7 +1542,16 @@ npm run build
 - semantic 事件与结局由判定模型按 `judgeIntent` 判断，默认超时 3000ms、最低置信度 0.65；判定失败或置信度不足时，事件会回退到关键词匹配，semantic 结局不会触发。可适当调大 `STORY_JUDGE_TIMEOUT_MS`、调低 `STORY_JUDGE_MIN_CONFIDENCE`，或通过 `STORY_MODEL_NAME` 换用更稳定的模型；
 - 每位角色至少配置了 1 个 auto 结局，确保条件满足时一定能触发；
 - 会话进入 `ended` 后为只读状态，继续发送消息会返回 `409 SESSION_ENDED`；可点击结局画面的「读取存档」或「新故事」重新开始；
-- 结局画面的「后日谈」按钮在 Phase 3.5 完成前会提示「后日谈暂未开启，敬请期待。」。
+- 结局画面的「后日谈」按钮会进入该结局对应的临时后日谈分支（`/afterstory/:afterstoryId`）：页面顶部固定提示「本次对话与记忆不会保留」，侧栏显示「已定格」的剧情状态，可继续对话与查看临时记忆，但不能手动存档、导出存档或查看档案，也不会改动源会话与已有存档；返回结局时确认后会删除本次后日谈的对话与记忆；若结局配置缺少 `afterstoryPrompt`，按钮会提示无法进入，`AFTERSTORY_ENABLED=false` 时前端不显示「后日谈」入口。
+
+### 18. 后日谈打不开 / 提示「后日谈已结束」 / 无法继续发送
+
+- 后日谈是临时分支：点击「返回结局」确认后会立即删除该分支的对话与临时记忆；若页面仍停留在原地址或刷新时分支已不存在，会显示「后日谈已结束」并提示返回结局，重新从结局画面进入会创建全新分支；
+- 进入后日谈需要源会话处于 `ended` 状态且对应结局配置了 `afterstoryPrompt`，否则分别返回 `SESSION_NOT_ENDED` / `AFTERSTORY_UNAVAILABLE`；`AFTERSTORY_ENABLED=false` 时相关接口与聊天请求统一返回 `AFTERSTORY_DISABLED`；
+- 每个源会话只保留一个后日谈分支：再次从同一结局进入会替换旧分支；若源会话或后日谈正在生成中，进入或发送会返回 `SESSION_BUSY`，等待当前回复结束后重试；
+- 后日谈新增消息达到 `MAX_AFTERSTORY_MESSAGES`（默认 200）后会返回 `409 AFTERSTORY_FULL` 并锁定输入框，提示「本次后日谈已达上限，请返回结局。」；返回后重新进入即可从结局快照重新开始；
+- 长期未访问的后日谈临时文件会按 `AFTERSTORY_TTL_HOURS`（默认 24 小时）在启动时及每 `AFTERSTORY_CLEANUP_INTERVAL_MINUTES`（默认 60 分钟）的清理任务中删除，之后访问会提示「后日谈已结束」；刷新当前页面可凭 `sessionStorage` 中保存的线索自动恢复，若浏览器标签页关闭或临时文件已被清理，则返回结局重新进入；
+- 后日谈的临时记忆与源会话记忆相互独立，每 4 个回合自动整理一次，也可点击「让 TA 回想一下」手动抽取；手动抽取限流按后日谈独立计数（每个后日谈每分钟 3 次）。
 
 ---
 
@@ -1436,16 +1589,16 @@ npm run build
 
 ### 调整数量与预算限制
 
-- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流、`MEMORY_*` 记忆抽取频率 / 上限 / 预算 / 阈值 / 超时 / 模型 / 温度、`STORY_*` 剧情判定与预算等）；
+- 运行时可配置的限制见「[环境变量说明](#环境变量说明)」（会话 / 存档数量、单会话消息数、标题长度、玩家限流、`MEMORY_*` 记忆抽取频率 / 上限 / 预算 / 阈值 / 超时 / 模型 / 温度、`STORY_*` 剧情判定与预算、`AFTERSTORY_*` 后日谈开关 / 消息上限 / TTL / 清理间隔 / Prompt 预算等）；
 - 固定限制集中在 `backend/src/config/limits.js`（含记忆抽取窗口、手动抽取限流、归档前 flush 等待、事实字段长度、剧情效果 / 日志 / 注记 / flag 上限等常量），前端对应的展示常量在 `frontend/src/config/constants.js` 与 `frontend/src/config/story.js`，修改时请保持两端一致。
 
 ---
 
 ## 已知说明
 
-- **开发阶段**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）与 Phase 3（剧情引擎）已完成；后日谈（Phase 3.5）尚未实现，仅完成数据结构、Prompt 渲染、存储方法与接口预留——带 `aft_` 会话的聊天请求返回 `AFTERSTORY_NOT_FOUND` / `AFTERSTORY_DISABLED`，结局画面的「后日谈」按钮会提示「后日谈暂未开启，敬请期待。」；6 个结局的 `afterstoryPrompt` 已在 Phase 3 配置并校验，后日谈记忆隔离将在 Phase 3.5 实现；
+- **开发阶段**：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）、Phase 3（剧情引擎）、Phase 3.5（后日谈）与 Phase 4（联调打磨）均已完成；Phase 4 完成了三位 NPC 剧情与后日谈文案校对（统一白夜女性人称「她」等）、四方文案一致性守卫测试、演示脚本与 README 收尾；后日谈作为结局后的临时分支，支持从结局深拷贝源会话快照进入、冻结剧情状态续聊、独立临时记忆、单次消息上限、返回结局即删除与过期清理，且不会写入源会话、存档或档案；每个源会话仅保留一个后日谈分支，不提供保存 / 导出 / 回顾；自动化测试已覆盖后日谈接口、聊天链路、临时记忆隔离、清理调度与前端 store / 页面源码契约（后端 197 项、前端 349 项 / 24 个测试文件全部通过，前端 `vite build` 通过），`docs/04-afterstory.md` 第 13.4 节的 10 步手工浏览器走查已于 2026-12-22 在隔离环境全部通过；
 - 回复采用 SSE 流式返回：模型开启 `stream: true`，后端逐段转发模型接口推送的增量，前端通过显示队列逐字弹出展示（标点后短暂停顿），支持随时停止生成并保留已展示内容；等待首段回复时显示「正在组织语言…」；
 - 限流、会话「生成中」占用标记均为单进程内存实现，适用于单实例部署；多实例部署时应替换为共享存储（如 Redis）；
 - 玩家数据以本地 JSON 文件保存在后端 `DATA_DIR` 中，按 `X-Player-Id` 隔离；`X-Player-Id` 不是登录鉴权，清除浏览器数据会丢失访问旧数据的凭据。本项目的玩家身份是浏览器本地生成的匿名 ID，清除浏览器数据将无法再访问服务端故事。长期记忆属于玩家数据的一部分，同样按玩家与会话隔离保存，不出现在日志或错误响应中，并可通过记忆面板或 `DELETE /api/player` 删除；
 - 若 `API_KEY` 未配置，服务仍可正常启动与浏览界面、使用会话与存档功能，但发送消息会得到 `MODEL_NOT_CONFIGURED` 的友好提示（长期记忆的自动 / 手动抽取也会静默跳过或返回 `MEMORY_EXTRACT_FAILED`；剧情判定同样跳过，semantic 事件回退到关键词匹配，auto 事件与结局仍按条件触发）；
-- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`（Phase 2，实现备注见第 17–19 节）、`docs/02-story-engine.md`（Phase 3，实现备注见第 14–15 节）、`docs/04-afterstory.md`。
+- 设计文档与实现备注位于 `docs/`：`docs/architecture-foundation.md`（Phase 0）、`docs/03-save-system.md`（Phase 1）、`docs/01-long-term-memory.md`（Phase 2，实现备注见第 17–19 节）、`docs/02-story-engine.md`（Phase 3，实现备注见第 14–15 节）、`docs/04-afterstory.md`（Phase 3.5，实现备注见第 16–17 节）、`docs/demo-script.md`（演示脚本）；文档总览与进度见 `docs/README.md`。

@@ -6,6 +6,7 @@ import {
   SESSION_STATUS_LABELS,
   STORY_CARD_META,
   STORY_LOG_LIMIT,
+  STORY_METADATA,
   STORY_LOG_TYPE_LABELS,
   affinityBandOf,
   chapterOf,
@@ -168,6 +169,36 @@ describe('chapter / quest / ending detail helpers', () => {
     expect(endingPositionOf('zhixia', 'missing')).toBe(null);
     expect(endingPositionOf('unknown', 'zhixia.ending.rain_clear')).toBe(null);
     expect(endingPositionOf('zhixia', '')).toBe(null);
+  });
+
+  it('uses 她 for 白夜 and never masculine pronouns for female characters in display copy', () => {
+    const textsOf = (characterId) => {
+      const walk = (value, out = []) => {
+        if (typeof value === 'string') out.push(value);
+        else if (Array.isArray(value)) value.forEach((item) => walk(item, out));
+        else if (value && typeof value === 'object') {
+          Object.entries(value).forEach(([key, child]) => {
+            if (key === 'id' || key === 'chapterId') return;
+            walk(child, out);
+          });
+        }
+        return out;
+      };
+      return walk(STORY_METADATA[characterId]);
+    };
+
+    expect(questOf('baiye', 'baiye.quest.bug').description).toBe(
+      '陪白夜一起找出那个卡了三天的 bug，也让她愿意停下来歇一会儿。',
+    );
+    for (const characterId of ['zhixia', 'baiye']) {
+      for (const text of textsOf(characterId)) {
+        expect(text).not.toMatch(/(?<!其)他(?![们人])/u);
+      }
+    }
+    expect(textsOf('baiye').some((text) => text.includes('她'))).toBe(true);
+    for (const text of textsOf('natsume')) {
+      expect(text).not.toContain('她');
+    }
   });
 });
 

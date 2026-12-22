@@ -357,6 +357,242 @@ test('renderAfterstorySection：结局信息、epilogue 回退与注记截断', 
   assert.ok(crowded.length <= LIMITS.STORY_PROMPT_BUDGET);
 });
 
+test('renderAfterstorySection：预算不足时先截断注记，再截断 afterstoryPrompt', () => {
+  const promptText = '雨停之后，你们约好了下周六一起去旧书店。'.repeat(20);
+  const ending = {
+    id: 'zhixia.ending.rain_clear',
+    title: '雨停之后',
+    afterstoryPrompt: promptText,
+  };
+  const story = makeStory({
+    affinity: 62,
+    notes: [
+      { id: 'note_old', text: '最早注记'.repeat(40), createdAt: '2026-12-01T00:00:00.000Z' },
+      { id: 'note_mid', text: '中间注记'.repeat(40), createdAt: '2026-12-02T00:00:00.000Z' },
+      { id: 'note_new', text: '最新注记'.repeat(40), createdAt: '2026-12-03T00:00:00.000Z' },
+    ],
+  });
+
+  // 默认总预算 600：扣除 AFTERSTORY_RULES 与分隔符后，段预算为 436
+  const sectionBudget = LIMITS.AFTERSTORY_PROMPT_BUDGET - AFTERSTORY_RULES.length - 2;
+  assert.equal(sectionBudget, 436);
+  const withNotes = renderAfterstorySection({
+    characterId: 'zhixia',
+    story,
+    ending,
+    budget: sectionBudget,
+  });
+  assert.ok(withNotes.length <= sectionBudget);
+  // afterstoryPrompt 完整保留（上限 300 字），注记被截断且只保留最新一条
+  assert.ok(withNotes.includes(promptText.slice(0, 300)));
+  assert.ok(!withNotes.includes(promptText.slice(0, 301)));
+  assert.ok(withNotes.includes('结局时的近况：'));
+  const noteLines = withNotes.split('\n').filter((line) => line.startsWith('- '));
+  assert.equal(noteLines.length, 1);
+  assert.equal(noteLines[0].length, 100);
+  assert.ok(withNotes.includes('最新注记'));
+  assert.ok(!withNotes.includes('中间注记'));
+  assert.ok(!withNotes.includes('最早注记'));
+
+  // 预算 250：注记整体省略，afterstoryPrompt 被截断到剩余空间
+  const promptBudget = 250;
+  const promptLimit = promptBudget - 26 - 1; // 标题行 + 关系行 + 分隔符
+  const truncated = renderAfterstorySection({
+    characterId: 'zhixia',
+    story,
+    ending,
+    budget: promptBudget,
+  });
+  assert.ok(truncated.length <= promptBudget);
+  assert.equal(truncated.length, promptBudget);
+  assert.ok(truncated.includes(promptText.slice(0, promptLimit)));
+  assert.ok(!truncated.includes(promptText.slice(0, promptLimit + 1)));
+  assert.ok(!truncated.includes('结局时的近况：'));
+  assert.ok(!truncated.includes('最新注记'));
+  assert.ok(truncated.includes('故事已经结束。结局：雨停之后'));
+  assert.ok(truncated.includes('关系：信任'));
+
+  // 极小预算仍保留标题与关系行
+  const tiny = renderAfterstorySection({
+    characterId: 'zhixia',
+    story,
+    ending,
+    budget: 30,
+  });
+  assert.ok(tiny.length <= 30);
+  assert.ok(tiny.includes('故事已经结束。结局：雨停之后'));
+  assert.ok(tiny.includes('关系：信任'));
+  assert.ok(!tiny.includes('结局时的近况：'));
+
+  const noRoom = renderAfterstorySection({
+    characterId: 'zhixia',
+    story,
+    ending,
+    budget: 20,
+  });
+  assert.ok(noRoom.length <= 20);
+  assert.ok(noRoom.startsWith('【后日谈】'));
+  assert.equal(
+    renderAfterstorySection({ characterId: 'zhixia', story, ending, budget: 0 }),
+    '',
+  );
+});
+
+test('buildSystemPrompt：后日谈总预算约束与内容隔离', () => {
+  const character = { id: 'zhixia', systemPrompt: '你是知夏。' };
+  const promptText = '结局后的近况'.repeat(60); // 360 字，超过 300 字上限
+  const ending = {
+    id: 'zhixia.ending.rain_clear',
+    title: '雨停之后',
+    summary: '隐藏摘要。',
+    epilogue: '隐藏后记。',
+    afterstoryPrompt: promptText,
+  };
+  const story = makeStory({
+    chapterId: 'zhixia-ch2',
+    affinity: 62,
+    flags: { secretFlag: true },
+    activeQuestId: 'zhixia.quest.letter',
+    completedQuestIds: ['zhixia.quest.letter'],
+    triggeredEventIds: ['zhixia.ch1.rain_talk'],
+    endingId: ending.id,
+    totalUserTurns: 9,
+    notes: [
+      { id: 'note_1', text: '注记一'.repeat(20), createdAt: '2026-12-03T00:00:00.000Z' },
+    ],
+    log: [
+      {
+        id: 'log_1',
+        type: 'event',
+        refId: 'zhixia.ch1.rain_talk',
+        title: '内部事件标题',
+        text: '内部事件内容',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  });
+  const memory = makeMemory({
+    summary: '一起度过了雨季。',
+    facts: [makeFact({ category: 'identity', key: '身份', value: '大学生' })],
+  });
+
+  const cases = [
+    { budget: LIMITS.AFTERSTORY_PROMPT_BUDGET, expectNotes: true, promptChars: 300 },
+    { budget: 320, expectNotes: false, promptChars: 156 - 26 - 1 },
+    { budget: 200, expectNotes: false, promptChars: 36 - 26 - 1 },
+  ];
+  for (const { budget, expectNotes, promptChars } of cases) {
+    const prompt = buildSystemPrompt({
+      character,
+      memory,
+      story,
+      mode: 'afterstory',
+      ending,
+      now: NOW,
+      afterstoryOptions: { budget },
+    });
+    const sections = prompt.split('\n\n');
+    const index = sections.findIndex((section) => section.startsWith('【后日谈】'));
+    assert.ok(index >= 2, `budget ${budget}: afterstory section missing`);
+    assert.equal(sections[index + 1], AFTERSTORY_RULES);
+    assert.equal(sections[sections.length - 1], AFTERSTORY_OUTPUT_RULES);
+    assert.ok(
+      sections[index].length + 2 + AFTERSTORY_RULES.length <= budget,
+      `budget ${budget}: afterstory block exceeds budget`,
+    );
+    assert.ok(sections[index].includes(promptText.slice(0, promptChars)));
+    assert.ok(!sections[index].includes(promptText.slice(0, promptChars + 1)));
+    assert.equal(sections[index].includes('结局时的近况：'), expectNotes);
+
+    // 记忆段保留；剧情内部字段与结局其他文本不泄露
+    assert.ok(prompt.includes('【关于玩家的长期记忆】'));
+    assert.ok(prompt.includes('一起度过了雨季。'));
+    for (const forbidden of [
+      '【当前剧情】',
+      '【剧情规则】',
+      '章节：',
+      '第二章 · 雨停之后',
+      '当前任务',
+      '未寄出的信',
+      '已完成的任务',
+      'secretFlag',
+      'zhixia.ch1.rain_talk',
+      '内部事件内容',
+      '内部事件标题',
+      '隐藏摘要',
+      '隐藏后记',
+      '好感度：',
+    ]) {
+      assert.ok(!prompt.includes(forbidden), `budget ${budget}: leaked ${forbidden}`);
+    }
+  }
+
+  // 未传 afterstoryOptions 时使用默认总预算 600
+  const defaultPrompt = buildSystemPrompt({
+    character,
+    memory,
+    story,
+    mode: 'afterstory',
+    ending,
+    now: NOW,
+  });
+  const defaultSection = defaultPrompt.split('\n\n').find((section) =>
+    section.startsWith('【后日谈】'),
+  );
+  assert.ok(defaultSection.length + 2 + AFTERSTORY_RULES.length <= LIMITS.AFTERSTORY_PROMPT_BUDGET);
+  assert.ok(defaultSection.includes('结局时的近况：'));
+});
+
+test('buildPrompt：后日谈模式传入 ending 与预算，历史排除问候语、当前消息与中断回复', () => {
+  const character = { id: 'zhixia', systemPrompt: '你是知夏。' };
+  const ending = {
+    id: 'zhixia.ending.rain_clear',
+    title: '雨停之后',
+    epilogue: '很长的后记。',
+    afterstoryPrompt: '结局后的某个周末。',
+  };
+  const session = {
+    id: 'aft_12345678-1234-4123-8123-123456789012',
+    messages: [
+      { id: 'msg_greeting', role: 'assistant', kind: 'greeting', content: '你好' },
+      { id: 'msg_u0', role: 'user', kind: 'normal', content: '结局前的话' },
+      { id: 'msg_a0', role: 'assistant', kind: 'normal', content: '结局前的回复' },
+      { id: 'msg_a2', role: 'assistant', kind: 'normal', content: '半截回复', interrupted: true },
+      { id: 'msg_u1', role: 'user', kind: 'normal', content: '  结局后的话  ' },
+    ],
+    memory: makeMemory({ summary: '记忆摘要。' }),
+    story: makeStory({ chapterId: 'zhixia-ch2', affinity: 62, endingId: ending.id }),
+  };
+
+  const prompt = buildPrompt({
+    character,
+    session,
+    currentMessageId: 'msg_u1',
+    excludeMessageIds: ['msg_a2'],
+    mode: 'afterstory',
+    ending,
+    now: NOW,
+    afterstoryOptions: { budget: 320 },
+  });
+  assert.equal(prompt.message, '结局后的话');
+  assert.deepEqual(prompt.history, [
+    { role: 'user', content: '结局前的话' },
+    { role: 'assistant', content: '结局前的回复' },
+  ]);
+  assert.ok(prompt.systemPrompt.includes('【后日谈】'));
+  assert.ok(prompt.systemPrompt.includes('结局后的某个周末。'));
+  assert.ok(!prompt.systemPrompt.includes('很长的后记。'));
+  assert.ok(!prompt.systemPrompt.includes('【当前剧情】'));
+  assert.ok(!prompt.systemPrompt.includes('半截回复'));
+  assert.ok(!prompt.systemPrompt.includes('结局后的话'));
+  assert.ok(!JSON.stringify(prompt.history).includes('半截回复'));
+  assert.ok(!JSON.stringify(prompt.history).includes('结局后的话'));
+  const section = prompt.systemPrompt
+    .split('\n\n')
+    .find((item) => item.startsWith('【后日谈】'));
+  assert.ok(section.length + 2 + AFTERSTORY_RULES.length <= 320);
+});
+
 test('buildSystemPrompt：普通模式组装顺序与空段省略', () => {
   const character = { id: 'zhixia', systemPrompt: '你是知夏，一位安静的女生。' };
   const memory = makeMemory({

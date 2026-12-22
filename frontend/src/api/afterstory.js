@@ -1,8 +1,8 @@
 import { request } from '@/api/http';
 
 /**
- * 后日谈预留接口（Phase 3.5 / 模块四实现）。
- * 当前阶段仅提供请求层封装，后日谈页面与 store 尚未启用。
+ * 后日谈接口（docs/04-afterstory.md §9.1、Phase 3.5）。
+ * 后日谈是已结束会话的临时分支，生命周期只到返回结局或 TTL 过期。
  */
 function afterstoryUrl(afterstoryId, suffix = '') {
   return `/afterstory/${encodeURIComponent(afterstoryId)}${suffix}`;

@@ -33,6 +33,12 @@ const routes = [
     meta: { title: `存档回顾 · ${SITE_TITLE}` },
   },
   {
+    path: '/afterstory/:afterstoryId',
+    name: 'afterstory',
+    component: () => import('@/views/AfterstoryView.vue'),
+    meta: { requiresPlayer: true, title: `后日谈 · ${SITE_TITLE}` },
+  },
+  {
     path: '/:pathMatch(.*)*',
     redirect: '/',
   },

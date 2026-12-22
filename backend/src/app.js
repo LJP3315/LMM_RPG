@@ -13,6 +13,10 @@ import { createHealthRouter } from './routes/health.js';
 import { createMemoriesRouter } from './routes/memories.js';
 import { createPlayerRouter } from './routes/player.js';
 import { createSessionsRouter } from './routes/sessions.js';
+import {
+  createSessionAfterstoryRouter,
+  createAfterstoryRouter,
+} from './routes/afterstory.js';
 import { createMigrateRouter } from './routes/migrate.js';
 import { createSavesRouter } from './routes/saves.js';
 import { createFilePlayerStore, createMemoryPlayerStore } from './storage/playerStore.js';
@@ -24,6 +28,7 @@ import { createSessionBusyTracker } from './services/busyTracker.js';
 import { createSaveService } from './services/saveService.js';
 import { createSaveExportService } from './services/saveExportService.js';
 import { createStoryEngine } from './services/storyEngine.js';
+import { createAfterstoryService } from './services/afterstoryService.js';
 import { validateAllStories } from './story/index.js';
 
 /**
@@ -85,6 +90,27 @@ export function createApp({
     store: activeStore,
     config,
     logger,
+  });
+  const afterstoryMemoryExtractRateLimiter = createRateLimiter({
+    windowMs:
+      config.memoryManualRateLimitWindowMs ?? LIMITS.MEMORY_MANUAL_RATE_LIMIT_WINDOW_MS,
+    max: config.memoryManualRateLimitMax ?? LIMITS.MEMORY_MANUAL_RATE_LIMIT_MAX,
+    keyGenerator: (req) => `memory-extract:${req.playerId}:${req.params.afterstoryId}`,
+    code: 'MEMORY_EXTRACT_RATE_LIMITED',
+    message: (retryAfterSeconds) =>
+      `让 TA 回想的次数太频繁了，休息 ${retryAfterSeconds} 秒再试一次吧。`,
+  });
+  const afterstoryService = createAfterstoryService({
+    store: activeStore,
+    config,
+    logger,
+    busyTracker,
+    memoryService,
+    clearExtractRateLimit: (playerId, afterstoryId) => {
+      afterstoryMemoryExtractRateLimiter.clearKey(
+        `memory-extract:${playerId}:${afterstoryId}`,
+      );
+    },
   });
   const storyEngine = createStoryEngine({
     llmClient: activeLlmClient,
@@ -157,11 +183,20 @@ export function createApp({
   app.use('/api/characters', createCharactersRouter());
   app.use('/api/player', createPlayerRouter({ playerService }));
   app.use('/api/sessions', createSessionsRouter({ sessionService }));
+  app.use('/api/sessions', createSessionAfterstoryRouter({ afterstoryService }));
   app.use(
     '/api/sessions',
     createMemoriesRouter({
       memoryService,
       rateLimiter: memoryExtractRateLimiter,
+    }),
+  );
+  app.use(
+    '/api/afterstory',
+    createAfterstoryRouter({
+      afterstoryService,
+      memoryService,
+      rateLimiter: afterstoryMemoryExtractRateLimiter,
     }),
   );
   app.use('/api/migrate', createMigrateRouter({ migrationService }));
@@ -204,8 +239,15 @@ export function createApp({
       busyTracker,
       logger,
       afterstoryEnabled: config.afterstoryEnabled !== false,
+      afterstoryService,
+      afterstoryOptions: {
+        budget: config.afterstoryPromptBudgetChars ?? LIMITS.AFTERSTORY_PROMPT_BUDGET,
+      },
     }),
   );
+
+  // 启动时清理过期/损坏的后日谈临时文件，并按间隔定时清理
+  afterstoryService.startCleanupScheduler();
 
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logger }));

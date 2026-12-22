@@ -47,5 +47,11 @@ export const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
 /** 回顾页每次分页加载的消息条数 */
 export const MESSAGES_PAGE_SIZE = 50;
 
+/** 后日谈线索（sessionStorage）：记录当前后日谈与源会话，刷新或临时文件过期后用于返回结局 */
+export const AFTERSTORY_CLUE_KEY = 'echoes.afterstory.v1';
+
+/** 后日谈默认消息上限（与后端保持一致） */
+export const AFTERSTORY_DEFAULT_MAX_MESSAGES = 200;
+
 /** 路由页面标题 */
 export const SITE_TITLE = 'Echoes · 心语回响';

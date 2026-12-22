@@ -102,6 +102,16 @@ export function loadConfig(env = process.env) {
       min: 1,
       max: 720,
     }),
+    afterstoryCleanupIntervalMinutes: toInt(
+      env.AFTERSTORY_CLEANUP_INTERVAL_MINUTES,
+      LIMITS.AFTERSTORY_CLEANUP_INTERVAL_MINUTES,
+      { min: 1, max: 1440 },
+    ),
+    afterstoryPromptBudgetChars: toInt(
+      env.AFTERSTORY_PROMPT_BUDGET_CHARS,
+      LIMITS.AFTERSTORY_PROMPT_BUDGET,
+      { min: 100, max: 5000 },
+    ),
 
     // ---- 长期记忆（Phase 2） ----
     memoryEnabled: toBool(env.MEMORY_ENABLED, true),

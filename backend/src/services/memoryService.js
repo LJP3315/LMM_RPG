@@ -20,8 +20,21 @@ import {
   filterSourceMessageIds,
   mergeSourceMessageIds,
 } from './memoryRules.js';
-import { createDefaultMemory, ensureSessionShape, truncateText } from './sessionModel.js';
-import { isSessionId, isMemoryFactId, newMemoryFactId, nowIso } from '../utils/ids.js';
+import {
+  createDefaultMemory,
+  ensureSessionShape,
+  ensureAfterstoryShape,
+  truncateText,
+} from './sessionModel.js';
+import { isValidAfterstoryDoc } from './afterstoryService.js';
+import {
+  isSessionId,
+  isAfterstoryId,
+  hasPrefix,
+  isMemoryFactId,
+  newMemoryFactId,
+  nowIso,
+} from '../utils/ids.js';
 import { classifyModelError } from './llmClient.js';
 
 function invalidSessionIdError() {
@@ -29,6 +42,30 @@ function invalidSessionIdError() {
     status: 400,
     code: 'INVALID_SESSION_ID',
     message: '会话 ID 格式不正确。',
+  });
+}
+
+function invalidAfterstoryIdError() {
+  return new AppError({
+    status: 400,
+    code: 'INVALID_AFTERSTORY_ID',
+    message: '后日谈标识不正确。',
+  });
+}
+
+function afterstoryNotFoundError() {
+  return new AppError({
+    status: 404,
+    code: 'AFTERSTORY_NOT_FOUND',
+    message: '后日谈不存在或已结束。',
+  });
+}
+
+function afterstoryDisabledError() {
+  return new AppError({
+    status: 404,
+    code: 'AFTERSTORY_DISABLED',
+    message: '后日谈功能暂未开启。',
   });
 }
 
@@ -348,6 +385,7 @@ function compareFactsForView(a, b) {
 
 export function createMemoryService({ llmClient, store, config = {}, logger = console } = {}) {
   const enabled = config.memoryEnabled !== false;
+  const afterstoryEnabled = config.afterstoryEnabled !== false;
   const everyTurns = Number.isFinite(config.memoryExtractEveryTurns)
     ? config.memoryExtractEveryTurns
     : LIMITS.MEMORY_EXTRACT_EVERY_TURNS;
@@ -375,11 +413,44 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     'gpt-4o-mini';
   const temperature = Number.isFinite(config.memoryTemperature) ? config.memoryTemperature : 0;
 
-  /** sessionId（含 playerId 作用域）→ 进行中的抽取 Promise */
+  /** sessionId / afterstoryId（含 playerId 作用域）→ 进行中的抽取 Promise */
   const inflight = new Map();
 
-  function inflightKey(playerId, sessionId) {
-    return `${playerId}:${sessionId}`;
+  function inflightKey(playerId, resourceId) {
+    return `${playerId}:${resourceId}`;
+  }
+
+  function isAfterstoryResource(resourceId) {
+    return hasPrefix(resourceId, 'aft_');
+  }
+
+  function resolveResourceKind(resourceId) {
+    if (isAfterstoryResource(resourceId)) {
+      if (!isAfterstoryId(resourceId)) throw invalidAfterstoryIdError();
+      return 'afterstory';
+    }
+    if (!isSessionId(resourceId)) throw invalidSessionIdError();
+    return 'session';
+  }
+
+  function assertAfterstoryEnabled() {
+    if (!afterstoryEnabled) throw afterstoryDisabledError();
+  }
+
+  /**
+   * 读取后日谈临时文件；不存在、损坏或归属不符都视为 null（调用方不重建文件）。
+   */
+  async function readAfterstoryOrNull(playerId, afterstoryId) {
+    let doc;
+    try {
+      doc = await store.readAfterstory(playerId, afterstoryId);
+    } catch (error) {
+      if (error && error.code === 'STORE_CORRUPTED') return null;
+      throw error;
+    }
+    if (!doc) return null;
+    if (!isValidAfterstoryDoc(doc, afterstoryId, playerId)) return null;
+    return ensureAfterstoryShape(doc);
   }
 
   function logFailure({ trigger, consecutiveFailures, code, kind, upstreamStatus, upstreamCode }) {
@@ -398,6 +469,18 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     let consecutiveFailures = 1;
     try {
       await store.withPlayerLock(playerId, async () => {
+        if (isAfterstoryResource(sessionId)) {
+          const latest = await readAfterstoryOrNull(playerId, sessionId);
+          if (!latest) return;
+          const current = Number.isFinite(latest.memory.consecutiveFailures)
+            ? latest.memory.consecutiveFailures
+            : 0;
+          latest.memory.consecutiveFailures = current + 1;
+          consecutiveFailures = latest.memory.consecutiveFailures;
+          latest.updatedAt = nowIso();
+          await store.writeAfterstory(playerId, latest);
+          return;
+        }
         const latest = await store.readSession(playerId, sessionId);
         if (!latest) return;
         ensureSessionShape(latest);
@@ -464,10 +547,22 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     characterId,
     characterName,
   }) {
-    const session = await store.readSession(playerId, sessionId);
-    if (!session) return { skipped: true, reason: 'session-not-found' };
-    ensureSessionShape(session);
-    if (session.status !== 'active') return { skipped: true, reason: 'inactive' };
+    const afterstory = isAfterstoryResource(sessionId);
+    if (afterstory) assertAfterstoryEnabled();
+
+    const session = afterstory
+      ? await readAfterstoryOrNull(playerId, sessionId)
+      : await store.readSession(playerId, sessionId);
+    if (!session) {
+      return {
+        skipped: true,
+        reason: afterstory ? 'afterstory-not-found' : 'session-not-found',
+      };
+    }
+    if (!afterstory) {
+      ensureSessionShape(session);
+      if (session.status !== 'active') return { skipped: true, reason: 'inactive' };
+    }
 
     const windowMessagesList = selectExtractionWindow(session, windowMessages);
     if (!windowMessagesList.some((message) => message.role === 'user')) {
@@ -521,6 +616,26 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     const lastWindowMessage = windowMessagesList[windowMessagesList.length - 1];
 
     const applyResult = await store.withPlayerLock(playerId, async () => {
+      if (afterstory) {
+        // 在途抽取保护：写入前重新读取临时文件，已删除/损坏则丢弃结果，不重建文件
+        const latest = await readAfterstoryOrNull(playerId, sessionId);
+        if (!latest) return { applied: false, reason: 'afterstory-not-found' };
+        const nextMemory = applyMemoryExtraction({
+          memory: latest.memory,
+          parsed,
+          windowIds,
+          lastProcessedMessageId: lastWindowMessage.id,
+          now,
+          maxFacts,
+          maxTotalFacts: LIMITS.MAX_MEMORY_FACTS,
+          summaryMaxChars,
+        });
+        latest.memory = nextMemory;
+        latest.updatedAt = nowIso();
+        await store.writeAfterstory(playerId, latest);
+        return { applied: true, memory: nextMemory };
+      }
+
       const latest = await store.readSession(playerId, sessionId);
       if (!latest) return { applied: false, reason: 'session-not-found' };
       ensureSessionShape(latest);
@@ -542,7 +657,7 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     });
 
     if (!applyResult.applied) {
-      // 抽取期间会话被结束/归档/删除：丢弃本次结果，不落库
+      // 抽取期间会话被结束/归档/删除，或后日谈临时文件已被删除：丢弃本次结果，不落库
       return { skipped: true, reason: applyResult.reason };
     }
     return { skipped: false, memory: applyResult.memory };
@@ -558,6 +673,47 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     });
     inflight.set(key, promise);
     return promise;
+  }
+
+  /**
+   * 等待指定资源（会话/后日谈）在途的抽取结束，最多等待 timeoutMs；不抛出异常。
+   * 返回 true 表示等到任务结束，false 表示无在途任务或等待超时。
+   */
+  async function waitForInflight(
+    playerId,
+    resourceId,
+    { timeoutMs = LIMITS.MEMORY_EXTRACT_TIMEOUT_MS } = {},
+  ) {
+    if (typeof playerId !== 'string' || !playerId) return false;
+    if (typeof resourceId !== 'string' || !resourceId) return false;
+    const existing = inflight.get(inflightKey(playerId, resourceId));
+    if (!existing) return false;
+    const limit =
+      Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : LIMITS.MEMORY_EXTRACT_TIMEOUT_MS;
+    let timer = null;
+    try {
+      const result = await Promise.race([
+        existing.then(
+          () => 'done',
+          () => 'failed',
+        ),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), limit);
+          timer.unref?.();
+        }),
+      ]);
+      return result === 'done';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** 丢弃某资源在途抽取的内存标记（文件删除后调用；任务本身因文件不存在会自行丢弃结果） */
+  function clearInflight(playerId, resourceId) {
+    if (typeof playerId !== 'string' || typeof resourceId !== 'string') return;
+    inflight.delete(inflightKey(playerId, resourceId));
   }
 
   function buildMemoryView(session) {
@@ -593,7 +749,13 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
   }
 
   async function getMemory(playerId, sessionId) {
-    if (!isSessionId(sessionId)) throw invalidSessionIdError();
+    const kind = resolveResourceKind(sessionId);
+    if (kind === 'afterstory') {
+      assertAfterstoryEnabled();
+      const afterstory = await readAfterstoryOrNull(playerId, sessionId);
+      if (!afterstory) throw afterstoryNotFoundError();
+      return buildMemoryView(afterstory);
+    }
     const session = await store.readSession(playerId, sessionId);
     if (!session) throw sessionNotFoundError();
     ensureSessionShape(session);
@@ -601,10 +763,24 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
   }
 
   async function forgetFact(playerId, sessionId, factId) {
-    if (!isSessionId(sessionId)) throw invalidSessionIdError();
+    const kind = resolveResourceKind(sessionId);
+    if (kind === 'afterstory') assertAfterstoryEnabled();
     if (typeof factId !== 'string' || !isMemoryFactId(factId)) throw factNotFoundError();
 
     await store.withPlayerLock(playerId, async () => {
+      if (kind === 'afterstory') {
+        const afterstory = await readAfterstoryOrNull(playerId, sessionId);
+        if (!afterstory) throw afterstoryNotFoundError();
+        const fact = afterstory.memory.facts.find(
+          (item) => item && item.id === factId && item.status === 'active',
+        );
+        if (!fact) throw factNotFoundError();
+        fact.status = 'forgotten';
+        fact.updatedAt = nowIso();
+        afterstory.updatedAt = nowIso();
+        await store.writeAfterstory(playerId, afterstory);
+        return;
+      }
       const session = await store.readSession(playerId, sessionId);
       if (!session) throw sessionNotFoundError();
       ensureSessionShape(session);
@@ -619,8 +795,19 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
   }
 
   async function clearMemory(playerId, sessionId) {
-    if (!isSessionId(sessionId)) throw invalidSessionIdError();
+    const kind = resolveResourceKind(sessionId);
+    if (kind === 'afterstory') assertAfterstoryEnabled();
     await store.withPlayerLock(playerId, async () => {
+      if (kind === 'afterstory') {
+        const afterstory = await readAfterstoryOrNull(playerId, sessionId);
+        if (!afterstory) throw afterstoryNotFoundError();
+        afterstory.memory.facts = [];
+        afterstory.memory.summary = '';
+        afterstory.memory.lastExtractedMessageId = null;
+        afterstory.updatedAt = nowIso();
+        await store.writeAfterstory(playerId, afterstory);
+        return;
+      }
       const session = await store.readSession(playerId, sessionId);
       if (!session) throw sessionNotFoundError();
       ensureSessionShape(session);
@@ -640,11 +827,23 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     if (typeof playerId !== 'string' || !playerId) return null;
     if (typeof sessionId !== 'string' || !sessionId) return null;
     try {
+      const afterstory = isAfterstoryResource(sessionId);
+      if (afterstory) {
+        if (!afterstoryEnabled || !isAfterstoryId(sessionId)) return null;
+      } else if (!isSessionId(sessionId)) {
+        return null;
+      }
       if (inflight.has(inflightKey(playerId, sessionId))) return null;
-      const session = await store.readSession(playerId, sessionId);
-      if (!session) return null;
-      ensureSessionShape(session);
-      if (session.status !== 'active') return null;
+      let session;
+      if (afterstory) {
+        session = await readAfterstoryOrNull(playerId, sessionId);
+        if (!session) return null;
+      } else {
+        session = await store.readSession(playerId, sessionId);
+        if (!session) return null;
+        ensureSessionShape(session);
+        if (session.status !== 'active') return null;
+      }
       const turns = Number.isFinite(session.memory.turnsSinceExtraction)
         ? session.memory.turnsSinceExtraction
         : 0;
@@ -674,6 +873,7 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     if (!enabled) return null;
     if (typeof playerId !== 'string' || !playerId) return null;
     if (typeof sessionId !== 'string' || !sessionId) return null;
+    if (isAfterstoryResource(sessionId)) return null;
     try {
       // 已有抽取进行中时不等待（避免持锁等待死锁），直接跳过
       if (inflight.has(inflightKey(playerId, sessionId))) return null;
@@ -699,10 +899,18 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
    * 若已有抽取在进行中，等待其完成后返回最新记忆。
    */
   async function extractNow(playerId, sessionId) {
-    if (!isSessionId(sessionId)) throw invalidSessionIdError();
-    const session = await store.readSession(playerId, sessionId);
-    if (!session) throw sessionNotFoundError();
-    if (session.status !== 'active') throw extractionStatusError(session.status);
+    const kind = resolveResourceKind(sessionId);
+    const isAfterstory = kind === 'afterstory';
+    if (isAfterstory) assertAfterstoryEnabled();
+    let session;
+    if (isAfterstory) {
+      session = await readAfterstoryOrNull(playerId, sessionId);
+      if (!session) throw afterstoryNotFoundError();
+    } else {
+      session = await store.readSession(playerId, sessionId);
+      if (!session) throw sessionNotFoundError();
+      if (session.status !== 'active') throw extractionStatusError(session.status);
+    }
     if (!enabled) return buildMemoryView(session);
 
     const key = inflightKey(playerId, sessionId);
@@ -768,5 +976,7 @@ export function createMemoryService({ llmClient, store, config = {}, logger = co
     maybeAutoExtract,
     flushBeforeArchive,
     getPromptOptions,
+    waitForInflight,
+    clearInflight,
   };
 }

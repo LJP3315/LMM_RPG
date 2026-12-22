@@ -1,9 +1,9 @@
 # Echoes RPG 化改造设计文档
 
-> 版本：v0.4（设计稿 + Phase 0 / Phase 1 / Phase 2 / Phase 3 实现备注）
+> 版本：v0.5（设计稿 + Phase 0 / Phase 1 / Phase 2 / Phase 3 / Phase 3.5 / Phase 4 实现备注）
 > 日期：2026-12-22
 > 范围：长期记忆、剧情引擎、存档系统、后日谈，以及共用的服务端会话底座
-> 实现状态：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）与 Phase 3（剧情引擎）已实现，实现备注见 [architecture-foundation.md](architecture-foundation.md) 第 15–16 节、[03-save-system.md](03-save-system.md) 第 14–15 节、[01-long-term-memory.md](01-long-term-memory.md) 第 17–19 节、[02-story-engine.md](02-story-engine.md) 第 14–15 节，以及其余文档末尾的实现备注；Phase 3.5 后日谈待开发。
+> 实现状态：Phase 0（会话底座）、Phase 1（存档系统）、Phase 2（长期记忆）、Phase 3（剧情引擎）、Phase 3.5（后日谈）与 Phase 4（联调与打磨）已实现，实现备注见 [architecture-foundation.md](architecture-foundation.md) 第 15–16 节、[03-save-system.md](03-save-system.md) 第 14–15 节、[01-long-term-memory.md](01-long-term-memory.md) 第 17–19 节、[02-story-engine.md](02-story-engine.md) 第 14–15 节、[04-afterstory.md](04-afterstory.md) 第 16–17 节，以及其余文档末尾的实现备注；演示流程见 [demo-script.md](demo-script.md)。
 
 ---
 
@@ -101,8 +101,9 @@ flowchart LR
 | [02-story-engine.md](02-story-engine.md) | 剧情配置格式、触发判定、效果执行、任务/结局、前端事件卡片 | 会话底座、长期记忆（Prompt 注入） |
 | [03-save-system.md](03-save-system.md) | 存档快照、存档 API、读档语义、历史回顾、JSON 导出/导入 | 会话底座 |
 | [04-afterstory.md](04-afterstory.md) | 后日谈临时分支、进入/退出、记忆隔离、Prompt、API 与前端 | 会话底座、长期记忆、剧情引擎、存档系统 |
+| [demo-script.md](demo-script.md) | 课程演示脚本：准备、三 NPC 主线台词与预期结果、备选结局、记忆/存档/后日谈演示步骤 | 全部模块 |
 
-建议阅读顺序：**README → architecture-foundation → 03-save-system → 01-long-term-memory → 02-story-engine → 04-afterstory**。
+建议阅读顺序：**README → architecture-foundation → 03-save-system → 01-long-term-memory → 02-story-engine → 04-afterstory → demo-script**。
 
 > 先看存档系统，是因为它会迫使我们先想清楚“会话快照”和“读档”的边界；记忆、剧情和后日谈的状态都需要被快照保存或复制。
 
@@ -134,11 +135,11 @@ flowchart LR
 | Phase 2 | 长期记忆 | 记忆抽取、摘要、注入、记忆面板 | 1–1.5 天 |
 | Phase 3 | 剧情引擎 | 剧情配置、触发判定、任务/结局、事件卡片、结局页 | 2–2.5 天 |
 | Phase 3.5 | 后日谈 | 结局快照临时分支、进入/退出、记忆隔离、后日谈页与 Prompt | 1–1.5 天 |
-| Phase 4 | 联调与打磨 | 三 NPC 剧情与后日谈文案、测试、README/演示脚本 | 1.5–2 天 |
+| Phase 4 | 联调与打磨 | 三 NPC 剧情与后日谈文案、测试、README/演示脚本 | 1.5–2 天（已完成） |
 
 > 最小可交付版本可以先把剧情判定降级为“关键词 + 条件”，不做 LLM 判定；这样 Phase 3 可以压缩到 1.5 天左右。
 
-> 当前进度（v0.4，2026-12-22）：Phase 0 会话底座、Phase 1 存档系统、Phase 2 长期记忆与 Phase 3 剧情引擎已完成并通过自动化测试（后端 `node --test` 175 项、前端 `vitest` 315 项 / 21 个测试文件，前端 `vite build` 通过）。Phase 3 新增剧情配置与校验（`story/schema.js`、`story/{zhixia,baiye,natsume}.js`、`story/index.js`）、判定 Prompt 与解析（`prompts/storyJudge.js`）、`storyEngine`（候选收集、semantic 判定、关键词/自动触发、任务与章节推进、结局判定与三段式收尾、结局前记忆 flush）、聊天链路 `story` SSE 事件与 `done.state`/`done.story`、结局后只读锁定（`409 SESSION_ENDED`），以及前端剧情卡、剧情侧栏、结局画面、读档弹窗与回顾页剧情日志合并；6 个结局的 `afterstoryPrompt` 已补齐并通过校验。下一步为 Phase 3.5 后日谈。
+> 当前进度（v0.5，2026-12-22）：Phase 0 会话底座、Phase 1 存档系统、Phase 2 长期记忆、Phase 3 剧情引擎、Phase 3.5 后日谈与 Phase 4 联调打磨已完成并通过自动化测试（后端 `node --test` 197 项、前端 `vitest` 349 项 / 24 个测试文件，前端 `vite build` 通过）。Phase 3 新增剧情配置与校验（`story/schema.js`、`story/{zhixia,baiye,natsume}.js`、`story/index.js`）、判定 Prompt 与解析（`prompts/storyJudge.js`）、`storyEngine`（候选收集、semantic 判定、关键词/自动触发、任务与章节推进、结局判定与三段式收尾、结局前记忆 flush）、聊天链路 `story` SSE 事件与 `done.state`/`done.story`、结局后只读锁定（`409 SESSION_ENDED`），以及前端剧情卡、剧情侧栏、结局画面、读档弹窗与回顾页剧情日志合并；6 个结局的 `afterstoryPrompt` 已补齐并通过校验。Phase 3.5 新增后日谈临时分支（`afterstoryService`、`routes/afterstory.js`、聊天 `aft_` 链路与 `afterstoryPrompt` 注入、冻结剧情状态、`AFTERSTORY_FULL` 消息上限、临时记忆隔离与手动抽取限流、TTL 过期清理调度与脱敏日志、源会话只读/存档拒绝 `aft_` 边界），以及前端 `api/afterstory.js`、`stores/afterstory.js`、`views/AfterstoryView.vue`、路由与结局入口、移动端横幅、刷新恢复线索和页面源码契约测试。Phase 4 完成三 NPC 剧情与后日谈文案校对（统一白夜女性人称「她」、补全三位角色性别设定）、四方文案一致性守卫测试（`backend/test/storyText.test.js` 与前端 `story.test.js`）、演示脚本 [demo-script.md](demo-script.md) 与 README 收尾更新，并于 2026-12-22 在隔离环境完成 `04-afterstory.md` 第 13.4 节全部 10 步手工浏览器走查（含修复刷新时服务端首屏缓存被误当作旧数据重复迁移、后日谈返回结局前目的地被清空两处问题，详见该节走查记录）。
 
 ---
 

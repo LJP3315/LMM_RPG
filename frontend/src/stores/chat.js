@@ -352,25 +352,45 @@ export const useChatStore = defineStore('chat', {
       }
     },
 
+    /** 记录本机已处理过旧对话迁移，避免服务端缓存被再次当作旧数据导入 */
+    _markLocalMigrationHandled() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(MIGRATED_AT_KEY, new Date().toISOString());
+        }
+      } catch {
+        // 本地标记写入失败不影响迁移结果（服务端已记录 localImportedAt）
+      }
+    },
+
     /** 若服务端尚未记录迁移且本机存在旧对话，则调用一次迁移接口 */
     async _maybeMigrateLocal(player) {
       const alreadyImported = player && player.migration && player.migration.localImportedAt;
-      if (alreadyImported) return;
+      let handledLocally = false;
+      try {
+        handledLocally = typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(MIGRATED_AT_KEY));
+      } catch {
+        handledLocally = false;
+      }
+      if (alreadyImported || handledLocally) {
+        if (alreadyImported && !handledLocally) this._markLocalMigrationHandled();
+        return;
+      }
       const stored = loadStoredConversations();
-      if (!stored.ok || !stored.data) return;
+      if (!stored.ok || !stored.data) {
+        this._markLocalMigrationHandled();
+        return;
+      }
       const hasMessages = Object.values(stored.data).some(
         (slot) => slot && Array.isArray(slot.messages) && slot.messages.length > 0,
       );
-      if (!hasMessages) return;
+      if (!hasMessages) {
+        this._markLocalMigrationHandled();
+        return;
+      }
       try {
         await migrateLocal(stored.data);
-        try {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(MIGRATED_AT_KEY, new Date().toISOString());
-          }
-        } catch {
-          // 本地标记写入失败不影响迁移结果（服务端已记录 localImportedAt）
-        }
+        this._markLocalMigrationHandled();
       } catch (error) {
         const apiError = toApiError(error);
         const wrapped = new ApiError(apiError.message, {

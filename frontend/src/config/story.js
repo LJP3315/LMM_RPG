@@ -57,7 +57,7 @@ export const STORY_METADATA = Object.freeze({
         id: 'baiye.quest.bug',
         chapterId: 'baiye-ch1',
         title: '最后一行报错',
-        description: '陪白夜一起找出那个卡了三天的 bug，也让他愿意停下来歇一会儿。',
+        description: '陪白夜一起找出那个卡了三天的 bug，也让她愿意停下来歇一会儿。',
       }),
     ]),
     endings: Object.freeze([

@@ -4,6 +4,11 @@ import { AppError } from '../errors.js';
 import { parsePlayerId } from '../middleware/player.js';
 import { buildPrompt } from '../services/promptBuilder.js';
 import { buildSessionState } from '../services/sessionService.js';
+import {
+  buildFrozenState,
+  afterstoryNotFoundError,
+} from '../services/afterstoryService.js';
+import { getEnding } from '../story/metadata.js';
 
 const HEARTBEAT_INTERVAL_MS = 15000;
 const INTERNAL_ERROR_EVENT = {
@@ -166,13 +171,16 @@ function buildSessionDonePayload({
   userMessageId,
   assistantMessageId,
   storyEvents = [],
+  afterstory = false,
+  state = null,
 }) {
   return {
     reply,
     sessionId: session.id,
+    ...(afterstory ? { afterstory: true } : {}),
     userMessageId,
     assistantMessageId,
-    state: buildSessionState(session),
+    state: state ?? buildSessionState(session),
     story: storyEvents,
   };
 }
@@ -371,6 +379,286 @@ async function handleSessionStream({
 }
 
 /**
+ * 后日谈模式下的流式回复：只写入临时文件，不触发剧情引擎、不发送 story 事件。
+ */
+async function handleAfterstoryStream({
+  res,
+  chatService,
+  afterstoryService,
+  memoryService = null,
+  busyTracker,
+  logger,
+  playerId,
+  character,
+  afterstoryId,
+  prompt,
+  userMessageId,
+  interruptedAssistant,
+}) {
+  startSse(res);
+  const sse = createSseSession(res);
+  const { controller } = sse;
+  busyTracker.attachController?.(afterstoryId, controller);
+
+  try {
+    let raw = '';
+    let streamError = null;
+
+    try {
+      for await (const delta of chatService.streamReply({
+        character,
+        message: prompt.message,
+        history: prompt.history,
+        systemPrompt: prompt.systemPrompt,
+        signal: controller.signal,
+      })) {
+        if (sse.isClientClosed() || controller.signal.aborted) break;
+        raw += delta;
+        writeSseEvent(res, 'delta', { text: delta });
+      }
+    } catch (error) {
+      streamError = error;
+    }
+
+    const aborted = sse.isClientClosed() || controller.signal.aborted;
+    const unwritable = res.writableEnded || res.destroyed;
+
+    // 用户停止 / 客户端断开 / 后日谈被退出：保存已生成的部分回复（文件已删除时自动丢弃）
+    if (aborted || (unwritable && !streamError)) {
+      const partial = raw.trim();
+      if (partial) {
+        try {
+          await afterstoryService.appendAssistantMessage(playerId, afterstoryId, {
+            content: partial,
+            interrupted: true,
+            replaceMessageId: interruptedAssistant?.id ?? null,
+          });
+        } catch (error) {
+          logger.error?.('[chat] failed to persist interrupted reply', {
+            name: error?.name ?? 'Error',
+            code: error?.code ?? null,
+            characterId: character.id,
+            sessionId: afterstoryId,
+          });
+        }
+      }
+      return;
+    }
+
+    if (streamError) {
+      if (!(streamError instanceof AppError)) {
+        logger.error?.('[chat] streaming failed unexpectedly', {
+          name: streamError?.name ?? 'Error',
+          characterId: character.id,
+        });
+      }
+      writeSseEvent(res, 'error', toErrorEventData(streamError));
+      return;
+    }
+
+    const reply = raw.trim();
+    if (!reply) {
+      writeSseEvent(res, 'error', { success: false, error: { ...EMPTY_REPLY_EVENT } });
+      return;
+    }
+
+    let saved;
+    try {
+      saved = await afterstoryService.appendAssistantMessage(playerId, afterstoryId, {
+        content: reply,
+        interrupted: false,
+        replaceMessageId: interruptedAssistant?.id ?? null,
+      });
+    } catch (error) {
+      logger.error?.('[chat] failed to persist reply', {
+        name: error?.name ?? 'Error',
+        code: error?.code ?? null,
+        characterId: character.id,
+        sessionId: afterstoryId,
+      });
+      const publicError =
+        error instanceof AppError
+          ? error
+          : new AppError({
+              status: 500,
+              code: 'STORE_ERROR',
+              message: '回复保存失败，请稍后重试。',
+              retryable: true,
+            });
+      writeSseEvent(res, 'error', toErrorEventData(publicError));
+      return;
+    }
+
+    if (saved.discarded) {
+      writeSseEvent(res, 'error', toErrorEventData(afterstoryNotFoundError()));
+      return;
+    }
+
+    if (!sse.isClientClosed() && !res.writableEnded && !res.destroyed) {
+      writeSseEvent(
+        res,
+        'done',
+        buildSessionDonePayload({
+          session: saved.afterstory,
+          reply,
+          userMessageId,
+          assistantMessageId: saved.message.id,
+          storyEvents: [],
+          afterstory: true,
+          state: buildFrozenState(saved.afterstory),
+        }),
+      );
+    }
+
+    triggerMemoryExtraction({
+      memoryService,
+      logger,
+      playerId,
+      sessionId: afterstoryId,
+      character,
+    });
+  } finally {
+    busyTracker.detachController?.(afterstoryId, controller);
+    sse.stop();
+  }
+}
+
+/**
+ * 后日谈聊天：读写仅作用于临时文件，不推进剧情、不写入源会话与存档。
+ */
+async function handleAfterstoryChat({
+  req,
+  res,
+  validated,
+  chatService,
+  afterstoryService,
+  memoryService = null,
+  memoryOptions = null,
+  afterstoryOptions = null,
+  busyTracker,
+  logger,
+}) {
+  const { character, sessionId, clientMessageId, stream } = validated;
+  const playerId = parsePlayerId(req);
+
+  if (!afterstoryService) {
+    throw new AppError({
+      status: 404,
+      code: 'AFTERSTORY_NOT_FOUND',
+      message: '后日谈不存在或尚未开启。',
+    });
+  }
+
+  if (!busyTracker.tryAcquire(sessionId)) {
+    throw new AppError({
+      status: 409,
+      code: 'SESSION_BUSY',
+      message: '上一条回复还在生成中，请稍候再试。',
+      retryable: true,
+    });
+  }
+
+  try {
+    const appended = await afterstoryService.appendUserMessage(playerId, sessionId, {
+      content: validated.message,
+      clientMessageId,
+      characterId: character.id,
+    });
+    const { afterstory, userMessage, existingAssistant, interruptedAssistant } = appended;
+
+    if (existingAssistant) {
+      const payload = buildSessionDonePayload({
+        session: afterstory,
+        reply: existingAssistant.content,
+        userMessageId: userMessage.id,
+        assistantMessageId: existingAssistant.id,
+        storyEvents: [],
+        afterstory: true,
+        state: buildFrozenState(afterstory),
+      });
+      if (stream) {
+        startSse(res);
+        writeSseEvent(res, 'delta', { text: existingAssistant.content });
+        writeSseEvent(res, 'done', payload);
+        res.end();
+      } else {
+        res.json({ success: true, ...payload });
+      }
+      return;
+    }
+
+    const endingId = afterstory.story?.endingId ?? afterstory.baselineEndingId ?? null;
+    const ending = endingId ? getEnding(character.id, endingId) : null;
+    const prompt = buildPrompt({
+      character,
+      session: afterstory,
+      currentMessageId: userMessage.id,
+      excludeMessageIds: interruptedAssistant ? [interruptedAssistant.id] : [],
+      mode: 'afterstory',
+      ending,
+      memoryOptions,
+      afterstoryOptions,
+    });
+    prompt.message = userMessage.content;
+
+    if (stream) {
+      await handleAfterstoryStream({
+        res,
+        chatService,
+        afterstoryService,
+        memoryService,
+        busyTracker,
+        logger,
+        playerId,
+        character,
+        afterstoryId: sessionId,
+        prompt,
+        userMessageId: userMessage.id,
+        interruptedAssistant,
+      });
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
+
+    const reply = await chatService.generateReply({
+      character,
+      message: prompt.message,
+      history: prompt.history,
+      systemPrompt: prompt.systemPrompt,
+    });
+
+    const saved = await afterstoryService.appendAssistantMessage(playerId, sessionId, {
+      content: reply,
+      interrupted: false,
+      replaceMessageId: interruptedAssistant?.id ?? null,
+    });
+    if (saved.discarded) throw afterstoryNotFoundError();
+
+    res.json({
+      success: true,
+      ...buildSessionDonePayload({
+        session: saved.afterstory,
+        reply,
+        userMessageId: userMessage.id,
+        assistantMessageId: saved.message.id,
+        storyEvents: [],
+        afterstory: true,
+        state: buildFrozenState(saved.afterstory),
+      }),
+    });
+    triggerMemoryExtraction({
+      memoryService,
+      logger,
+      playerId,
+      sessionId,
+      character,
+    });
+  } finally {
+    busyTracker.release(sessionId);
+  }
+}
+
+/**
  * 会话模式（带 sessionId）：服务端会话是唯一事实来源，忽略客户端 history。
  */
 async function handleSessionChat({
@@ -386,6 +674,8 @@ async function handleSessionChat({
   busyTracker,
   logger,
   afterstoryEnabled = true,
+  afterstoryService = null,
+  afterstoryOptions = null,
 }) {
   const { character, sessionId, clientMessageId, stream, isAfterstory } = validated;
   const playerId = parsePlayerId(req);
@@ -398,11 +688,19 @@ async function handleSessionChat({
         message: '后日谈功能暂未开启。',
       });
     }
-    throw new AppError({
-      status: 404,
-      code: 'AFTERSTORY_NOT_FOUND',
-      message: '后日谈不存在或尚未开启。',
+    await handleAfterstoryChat({
+      req,
+      res,
+      validated,
+      chatService,
+      afterstoryService,
+      memoryService,
+      memoryOptions,
+      afterstoryOptions,
+      busyTracker,
+      logger,
     });
+    return;
   }
 
   if (!busyTracker.tryAcquire(sessionId)) {
@@ -537,6 +835,8 @@ export function createChatRouter({
   storyOptions = null,
   busyTracker = null,
   afterstoryEnabled = true,
+  afterstoryService = null,
+  afterstoryOptions = null,
 }) {
   const router = Router();
 
@@ -566,6 +866,8 @@ export function createChatRouter({
         busyTracker,
         logger,
         afterstoryEnabled,
+        afterstoryService,
+        afterstoryOptions,
       });
       return;
     }
